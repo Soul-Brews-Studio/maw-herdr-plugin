@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `wake` starts a Discord bot body with its own launch script (#124). When the oracle's folder has
+  `.discord/launch.sh` or `discord/launch.sh` and the engine is claude, wake runs `RESUME=1 '<launch.sh>'` in the new
+  pane instead of `herdr agent start --kind claude`, so the bot key (from pass), `--resume` and `--channels` come
+  with it (the rule laris-team `tools/space-sleep.sh` already used). Before, a bot body woke as a plain claude: its
+  Discord plugin failed ("token required") and Claude cached the failure for 15 minutes (pigment-oracle on white,
+  2026-11-29). `--dry-run` shows which path; any other `--engine` keeps `agent start`; `--prompt` is not sent to a
+  launch-script start (it tells you to `maw herdr hey` once the bot is up).
+- `wake --session <name>` wakes into a chosen running herdr session, such as the one a team charter names
+  (`session:`), instead of the default one. Refused together with `--own-session`. A session that is not running
+  is refused with `herdr --session <name> server`.
+
 - `serve --allow-origin` accepts an exact browser extension origin, `chrome-extension://<32-letter id>` (#122).
   Before, an extension's `Origin` failed the `https?://` match and got `403 origin_not_allowed` before the
   allowlist was read, and the flag itself refused the value at startup, so no extension could mint a ticket or
