@@ -49,7 +49,7 @@ const HELP = `maw herdr <ls|list|a|attach|wake|work|wt|handover|hey|peek|read|re
                                        herdr (herdr does not nest). An ambiguous
                                        name asks which one when run in a terminal; a target
                                        with no pane asks to wake it (-y: wake without asking).
-  wake <oracle> [--engine <kind>] [--prompt <text>] [--attach] [--dry-run]
+  wake <oracle> [--engine <kind>] [--session <name>] [--prompt <text>] [--attach] [--dry-run]
        [--own-session]                 start an oracle's agent as a workspace in the
                                        running session (--own-session: its own server)
   work <repo|.|path|url> [task] [--wt [slug]] [--engine <kind>] [--prompt <text>] [--attach] [--dry]
@@ -1250,7 +1250,7 @@ function waitForSession(session, timeoutMs = 8_000) {
 }
 
 function cmdWake(args) {
-  const opts = { engine: 'claude', prompt: null, attach: false, dryRun: false, ownSession: false };
+  const opts = { engine: 'claude', prompt: null, attach: false, dryRun: false, ownSession: false, session: null };
   let target;
   while (args.length) {
     const arg = args.shift();
@@ -1259,11 +1259,14 @@ function cmdWake(args) {
     else if (arg === '--attach' || arg === '-a') opts.attach = true;
     else if (arg === '--dry-run' || arg === '--dry') opts.dryRun = true;
     else if (arg === '--own-session') opts.ownSession = true;
+    else if (arg === '--session') opts.session = args.shift() ?? '';
     else if (arg.startsWith('-')) throw new UsageError(`unknown argument: ${arg}`);
     else if (target === undefined) target = arg;
     else throw new UsageError(`unexpected argument: ${arg}`);
   }
-  if (!target) throw new UsageError('wake needs an oracle: maw herdr wake <oracle> [--engine <kind>] [--prompt <text>] [--attach] [--dry-run]');
+  if (!target) throw new UsageError('wake needs an oracle: maw herdr wake <oracle> [--engine <kind>] [--session <name>] [--prompt <text>] [--attach] [--dry-run]');
+  if (opts.session === '') throw new UsageError('--session needs a herdr session name: maw herdr wake <oracle> --session laris-co');
+  if (opts.session && opts.ownSession) throw new UsageError('--session and --own-session pick the session two ways; keep one: maw herdr wake <oracle> --session <name>');
   // an engine is a herdr agent kind; one that looks like a flag is a missing value
   if (!opts.engine || opts.engine.startsWith('-')) throw new UsageError('--engine needs a value (herdr agent kind, e.g. claude, codex, gemini)');
 
@@ -1282,15 +1285,28 @@ function cmdWake(args) {
    */
   const known = sessionIndex();
   const fallback = known.find(s => s.default)?.session ?? 'default';
-  const session = opts.ownSession ? oracle.repo : fallback;
+  // --session: the herdr session a team charter names (session:), else the default one
+  const session = opts.ownSession ? oracle.repo : opts.session ?? fallback;
   if (!opts.ownSession && !opts.dryRun && !known.some(s => s.session === session && s.status === 'active')) {
-    throw new Error(`herdr session '${session}' is not running — start herdr first, or isolate this oracle with --own-session`);
+    throw new Error(`herdr session '${session}' is not running — start it first: herdr --session ${session} server`);
   }
   const agent = agentNameFor(oracle);
+  /**
+   * A Discord bot body brings its own launch script (.discord/launch.sh, or discord/launch.sh): it reads the bot key
+   * from pass and sets the exact flags (--channels, --resume). `herdr agent start --kind claude` starts a plain claude
+   * with none of that, so a bot woken that way had its Discord plugin fail ("token required") and Claude cached the
+   * failure for 15 minutes (pigment-oracle on white, 2026-11-29). Same rule as laris-team tools/space-sleep.sh:
+   * RESUME=1 <launch.sh> in the new pane. Only for the claude engine; any other --engine keeps agent start.
+   */
+  const launch = opts.engine === 'claude'
+    ? ['.discord/launch.sh', 'discord/launch.sh'].map(f => join(oracle.path, f)).find(f => { try { return statSync(f).isFile(); } catch { return false; } })
+    : undefined;
   const plan = [
     ...(opts.ownSession ? [`herdr --session ${session} server   # headless, detached (only if not running)`] : []),
     `herdr --session ${session} workspace create --cwd ${oracle.path} --label ${oracle.name} --no-focus`,
-    `herdr --session ${session} agent start ${agent} --kind ${opts.engine} --pane <root pane>`,
+    launch
+      ? `herdr --session ${session} pane run <root pane> "RESUME=1 '${launch}'"   # its launch script: bot key, flags`
+      : `herdr --session ${session} agent start ${agent} --kind ${opts.engine} --pane <root pane>`,
     ...(opts.prompt !== null ? [`herdr --session ${session} agent prompt ${agent} <prompt>`] : []),
     ...(opts.attach ? [`herdr --session ${session}`] : []),
   ];
@@ -1319,6 +1335,14 @@ function cmdWake(args) {
   const created = herdrJson(['workspace', 'create', '--cwd', oracle.path, '--label', oracle.name, '--no-focus'], session);
   const pane = created.result?.root_pane?.pane_id;
   if (!pane) throw new Error(`wake: workspace create returned no root pane: ${JSON.stringify(created).slice(0, 200)}`);
+
+  if (launch) {
+    herdr(['pane', 'run', pane, `RESUME=1 '${launch}'`], session, 30_000);
+    console.log(`  ${C.green}●${C.off} woke ${oracle.name} with its launch script (${launch}) in ${session} pane ${pane}`);
+    if (opts.prompt !== null) console.log(`  ${C.dim}--prompt not sent: a launch script starts the bot on its own; prompt it once it is up: maw herdr hey ${agent} '<text>'${C.off}`);
+    if (opts.attach) runAttach(['herdr', '--session', session]);
+    return;
+  }
 
   let started;
   try {
