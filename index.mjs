@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1249,6 +1249,15 @@ function waitForSession(session, timeoutMs = 8_000) {
   return false;
 }
 
+// the newest Claude Code conversation recorded for this folder (~/.claude/projects/<cwd with / and . as ->/*.jsonl)
+function newestClaudeSession(cwd) {
+  const dir = join(homedir(), '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
+  try {
+    const files = readdirSync(dir).filter(f => f.endsWith('.jsonl')).map(f => ({ f, t: statSync(join(dir, f)).mtimeMs })).sort((a, b) => b.t - a.t);
+    return files[0]?.f.replace(/\.jsonl$/, '');
+  } catch { return undefined; }
+}
+
 function cmdWake(args) {
   const opts = { engine: 'claude', prompt: null, attach: false, dryRun: false, ownSession: false, session: null };
   let target;
@@ -1305,7 +1314,7 @@ function cmdWake(args) {
     ...(opts.ownSession ? [`herdr --session ${session} server   # headless, detached (only if not running)`] : []),
     `herdr --session ${session} workspace create --cwd ${oracle.path} --label ${oracle.name} --no-focus`,
     launch
-      ? `herdr --session ${session} pane run <root pane> "RESUME=1 '${launch}'"   # its launch script: bot key, flags`
+      ? `herdr --session ${session} pane run <root pane> "RESUME=1 RESUME_ID=<newest conversation> '${launch}'"   # its launch script: bot key, flags`
       : `herdr --session ${session} agent start ${agent} --kind ${opts.engine} --pane <root pane>`,
     ...(opts.prompt !== null ? [`herdr --session ${session} agent prompt ${agent} <prompt>`] : []),
     ...(opts.attach ? [`herdr --session ${session}`] : []),
@@ -1337,7 +1346,9 @@ function cmdWake(args) {
   if (!pane) throw new Error(`wake: workspace create returned no root pane: ${JSON.stringify(created).slice(0, 200)}`);
 
   if (launch) {
-    herdr(['pane', 'run', pane, `RESUME=1 '${launch}'`], session, 30_000);
+    // RESUME=1 for .discord/launch.sh scripts; RESUME_ID=<newest conversation here> for scripts that resume only with an id
+    const rid = newestClaudeSession(oracle.path);
+    herdr(['pane', 'run', pane, `RESUME=1${rid ? ` RESUME_ID=${rid}` : ''} '${launch}'`], session, 30_000);
     console.log(`  ${C.green}●${C.off} woke ${oracle.name} with its launch script (${launch}) in ${session} pane ${pane}`);
     if (opts.prompt !== null) console.log(`  ${C.dim}--prompt not sent: a launch script starts the bot on its own; prompt it once it is up: maw herdr hey ${agent} '<text>'${C.off}`);
     if (opts.attach) runAttach(['herdr', '--session', session]);
