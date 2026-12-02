@@ -12,6 +12,8 @@ import { createAccessLog } from './mod.accessLog.ts';
 import { readJSON } from './mod.readJSON.ts';
 import { serveAPI } from './mod.serveAPI.ts';
 import { serveMCP } from './mod.serveMCP.ts';
+import { FLEET_ROUTES, verifyFleetSignature } from './mod.verifyFleetSignature.ts';
+import { readFleetToken } from './mod.readFleetToken.ts';
 import { createPtySession } from './mod.createPtySession.ts';
 import { createSocketSession, type SocketData } from './mod.createSocketSession.ts';
 
@@ -148,8 +150,19 @@ export async function runBunServe(args: string[]): Promise<number> {
               return serveAPI(synthetic, route, config, backend, started, signal, delivery, deliveryHistory);
             } }, headers));
         }
+        // A peer's fleet-token signature is an ALTERNATIVE to the Bearer token on three routes only
+        // (send, sessions, capture). It never opens pty, ws, wake, MCP or config, and never a browser request.
+        let fleetSigned = false;
+        if (!config.engine && !authenticated && request.headers.has('x-maw-signature') && FLEET_ROUTES.has(`${request.method} ${path}`)) {
+          const token = readFleetToken();
+          if (token) {
+            const body = request.method === 'POST' ? new Uint8Array(await request.clone().arrayBuffer()) : undefined;
+            fleetSigned = verifyFleetSignature(request, path + requestURL.search, body, token);
+          }
+        }
         if (!config.engine) {
           if (config.insecure && !isWrite) { /* read-only demo access */ }
+          else if (fleetSigned) { /* verified fleet signature on a federation route */ }
           else if (config.insecure && isWrite && !authenticated) {
             return failure(401, 'operator_token_required_for_writes');
           } else if (!authenticated) {
