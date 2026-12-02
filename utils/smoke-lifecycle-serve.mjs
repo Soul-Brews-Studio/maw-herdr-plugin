@@ -15,7 +15,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'maw-lifecycle-serve-')));
 const runtime = process.execPath;
 const entry = resolve(process.env.MAW_LIFECYCLE_SERVE_ENTRY || join(root, 'index.mjs'));
-const stateFile = join(tmp, 'state.json'), log = join(tmp, 'calls.jsonl');
+const stateFile = join(tmp, 'state.json'), log = join(tmp, 'calls.jsonl'), slowFile = join(tmp, 'slow-ms');
 let checks = 0;
 const eq = (a, b, msg) => { assert.deepEqual(a, b, msg); checks++; };
 const ok = (c, msg) => { assert.ok(c, msg); checks++; };
@@ -31,6 +31,9 @@ try {
   const git = (...a) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'core.hooksPath=/dev/null', '-C', repo, ...a], { env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   git('init', '-q', '-b', 'main'); git('commit', '-q', '--allow-empty', '-m', 'fixture');
   const NAMES = ['feat-a', 'pair', 'killme', 'closer', 'shell'];
+  // Extra spaces for the concurrency, timeout and shutdown cases: id wR<n>, one agent each, invented names.
+  const EXTRA = ['aux1', 'aux2', 'aux3', 'aux4', 'aux5', 'lagger', 'sider', 'stopper', 'racer'];
+  NAMES.push(...EXTRA);
   const wt = Object.fromEntries(NAMES.map(n => { const p = join(repo, 'wt', n); git('worktree', 'add', '-q', p, '-b', n); return [n, p]; }));
   const bin = join(tmp, 'bin'), agentsDir = join(tmp, 'agents'), home = join(tmp, 'home');
   for (const d of [bin, agentsDir, home]) mkdirSync(d, { recursive: true });
@@ -38,9 +41,9 @@ try {
   writeFileSync(join(agentsDir, 'claude'), `let n = 0; process.on('SIGINT', () => { if (++n >= 2) process.exit(0); }); setInterval(() => {}, 1 << 30);\n`);
   const fake = join(bin, 'herdr');
   writeFileSync(fake, `#!${runtime}
-import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
-const STATE = ${JSON.stringify(stateFile)}, AGENTS = ${JSON.stringify(agentsDir)}, RUNTIME = ${JSON.stringify(runtime)};
+const SLOW = ${JSON.stringify(slowFile)}, STATE = ${JSON.stringify(stateFile)}, AGENTS = ${JSON.stringify(agentsDir)}, RUNTIME = ${JSON.stringify(runtime)};
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
 const load = () => JSON.parse(readFileSync(STATE, 'utf8'));
@@ -79,6 +82,9 @@ else if (verb === 'agent start') {
   s.procs[pane] = { pid: child.pid, argv: [RUNTIME, ...argv] }; s.names[pane] = name; s.agentSession[pane] = i === -1 ? null : extra[i + 1];
   save(s); out({ result: { agent: { name, pane_id: pane } } });
 } else if (verb === 'workspace close') {
+  const slow = existsSync(SLOW) ? readFileSync(SLOW, 'utf8').trim() : '';
+  if (slow === 'die') process.kill(process.ppid, 'SIGKILL');   // the CLI that called this vanishes, as in a crash
+  if (Number(slow) > 0) await new Promise(r => setTimeout(r, Number(slow)));
   const id = rest[2];
   for (const p of s.panes.filter(p => p.workspace_id === id)) { const a = live(p.pane_id); if (a) process.kill(a.pid, 'SIGKILL'); }
   s.workspaces = s.workspaces.filter(w => w.workspace_id !== id); s.panes = s.panes.filter(p => p.workspace_id !== id);
@@ -88,17 +94,19 @@ else if (verb === 'agent start') {
   chmodSync(fake, 0o700);
   writeFileSync(join(bin, 'ghq'), `#!/bin/sh\n[ "$1" = root ] && echo ${JSON.stringify(ghqRoot)}\n`);
   chmodSync(join(bin, 'ghq'), 0o700);
+  const rid = n => 'wR' + (EXTRA.indexOf(n) + 1);
   const W = (id, name) => ({ workspace_id: id, label: name, number: 1, agent_status: 'idle', focused: false, active_tab_id: `${id}:t1`, worktree: { checkout_path: wt[name], repo_name: 'demo-oracle', repo_root: repo, is_linked_worktree: true } });
   const P = (id, name) => ({ pane_id: id, workspace_id: id.split(':')[0], tab_id: `${id.split(':')[0]}:t1`, cwd: wt[name], focused: false });
   writeFileSync(stateFile, JSON.stringify({
-    workspaces: [W('wA', 'feat-a'), W('wB', 'pair'), W('wC', 'killme'), W('wD', 'closer'), W('wE', 'shell')],
-    panes: [P('wA:p1', 'feat-a'), P('wB:p1', 'pair'), P('wB:p2', 'pair'), P('wC:p1', 'killme'), P('wD:p1', 'closer'), P('wE:p1', 'shell')],
+    workspaces: [W('wA', 'feat-a'), W('wB', 'pair'), W('wC', 'killme'), W('wD', 'closer'), W('wE', 'shell'), ...EXTRA.map(n => W(rid(n), n))],
+    panes: [P('wA:p1', 'feat-a'), P('wB:p1', 'pair'), P('wB:p2', 'pair'), P('wC:p1', 'killme'), P('wD:p1', 'closer'), P('wE:p1', 'shell'), ...EXTRA.map(n => P(rid(n) + ':p1', n))],
     procs: {}, names: {}, agentSession: {},
   }));
   const baseEnv = { PATH: `${bin}:/usr/bin:/bin`, HOME: home, NO_COLOR: '1', GIT_CONFIG_NOSYSTEM: '1' };
   const startAgent = (pane, name, id) => execFileSync(fake, ['agent', 'start', name, '--kind', 'claude', '--pane', pane, '--', '--resume', id], { env: baseEnv });
   startAgent('wA:p1', 'feat-a-bot', 'feat-1'); startAgent('wB:p1', 'pair-left', 'left-1'); startAgent('wB:p2', 'pair-right', 'right-1');
   startAgent('wC:p1', 'kill-bot', 'kill-1'); startAgent('wD:p1', 'close-bot', 'close-1');
+  for (const n of EXTRA) startAgent(rid(n) + ':p1', n + '-bot', n + '-1');
   const state = () => JSON.parse(readFileSync(stateFile, 'utf8'));
   const calls = () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
   const READS = new Set(['session list', 'api snapshot', 'pane process-info', 'pane get', 'pane read', 'agent list']);
@@ -110,9 +118,9 @@ else if (verb === 'agent start') {
   const tokenFile = join(tmp, 'token');
   const token = 'lifecycle-smoke-token-0123456789';
   writeFileSync(tokenFile, token, { mode: 0o600 });
-  const launch = async extra => {
-    const env = { ...baseEnv };
-    const child = spawn(runtime, [entry, 'serve', '--token-file', tokenFile, '--listen', '127.0.0.1:0', '--herdr', fake, '--data-dir', join(tmp, 'data'), ...extra], { env, cwd: tmp, stdio: ['ignore', 'pipe', 'pipe'] });
+  const launch = async (extra, more = {}, script = entry) => {
+    const env = { ...baseEnv, ...more };
+    const child = spawn(runtime, [script, 'serve', '--token-file', tokenFile, '--listen', '127.0.0.1:0', '--herdr', fake, '--data-dir', join(tmp, 'data'), ...extra], { env, cwd: tmp, stdio: ['ignore', 'pipe', 'pipe'] });
     servers.push(child);
     let text = '';
     const url = await new Promise((done, fail) => {
@@ -232,8 +240,121 @@ else if (verb === 'agent start') {
   ok(feed.every(e => e.kind === 'lifecycle' && e.target), 'every record names its target');
   ok(!JSON.stringify(feed).includes(token), 'the token is never recorded');
 
+  // --- hardening: refused targets, safe feed text --------------------------------------
+  n = calls().length;
+  for (const target of ['.', '..', '~', './x', '../x', '~/x', 'a"b', "a'b", 'a`b', 'a\\b', '<img src=x onerror=alert(1)>', 'a&b']) {
+    const r = await json(await L({ action: 'kill', target }));
+    eq([r.status, r.body.error], [400, 'invalid_target'], `target ${JSON.stringify(target)} is refused before anything runs`);
+    ok(!JSON.stringify(r.body).includes(target) || !/[<>"'`\\&]/.test(target), 'a refused target is not echoed back');
+  }
+  const wrongAction = await json(await L({ action: 'explode<b>x</b>', target: 'wC:p1' }));
+  eq([wrongAction.status, wrongAction.body.error], [400, 'invalid_action']);
+  eq(calls().length, n, 'refused targets did not even query herdr');
+  {
+    const feedNow = (await (await fetch(url + '/api/feed', { headers: { Authorization: `Bearer ${token}` } })).json()).events.filter(e => e.route === 'lifecycle');
+    const unsafe = feedNow.filter(e => [e.text, e.target, e.from, e.error ?? ''].some(v => /[<>"'`\\&]/.test(v.replace(/^origin:/, '').replace(/\w+:\/\/[\w.:-]+/, ''))));
+    eq(unsafe, [], 'no lifecycle feed record carries markup, quotes or backslashes');
+    ok(feedNow.some(e => e.target === '(refused target)') && feedNow.some(e => e.text.startsWith('(refused action) ')), 'refusals are recorded under a safe placeholder');
+  }
+
+  // --- hardening: the CLI entry does not come from process.argv[1] --------------------
+  {
+    const host = join(tmp, 'host-wrapper.mjs');   // a launcher that serves but is NOT the plugin CLI
+    writeFileSync(host, `if (process.argv[2] !== 'serve') { console.error('host wrapper: not the plugin CLI'); process.exit(3); }\nawait import(${JSON.stringify(entry)});\n`);
+    const w = await launch(['--allow-lifecycle'], {}, host);
+    const pid = state().procs[`${rid('aux1')}:p1`].pid;
+    const r = await json(await post(w.url, '/api/lifecycle', { action: 'kill', target: `${rid('aux1')}:p1` }));
+    eq([r.status, r.body.result], [200, 'done'], `served from a wrapper script: ${JSON.stringify(r.body)}`);
+    ok(!alive(pid), 'the CLI ran from the module location, not from the wrapper');
+    w.child.kill('SIGTERM');
+  }
+
+  // --- hardening: --herdr is the binary the lifecycle route uses ---------------------------
+  {
+    const decoyDir = join(tmp, 'decoy'), decoyLog = join(tmp, 'decoy.log');
+    mkdirSync(decoyDir);
+    writeFileSync(join(decoyDir, 'herdr'), `#!/bin/sh\necho "$@" >> ${decoyLog}\nexit 9\n`);
+    chmodSync(join(decoyDir, 'herdr'), 0o700);
+    const d = await launch(['--allow-lifecycle'], { PATH: `${decoyDir}:${bin}:/usr/bin:/bin` });
+    const pane = `${rid('sider')}:p1`, pid = state().procs[pane].pid;
+    const r = await json(await post(d.url, '/api/lifecycle', { action: 'kill', target: pane }));
+    eq([r.status, r.body.result], [200, 'done'], `a decoy herdr first on PATH must lose to --herdr: ${JSON.stringify(r.body)}`);
+    ok(!alive(pid), 'the agent was stopped through the --herdr binary');
+    let decoyCalls = ''; try { decoyCalls = readFileSync(decoyLog, 'utf8'); } catch {}
+    eq(decoyCalls, '', 'the decoy herdr on PATH was never run');
+    d.child.kill('SIGTERM');
+  }
+
+  // --- hardening: one action per space, a cap on children, children die with the server -------
+  const settle = async () => { for (let i = 0; i < 150; i++) { try { execFileSync('pgrep', ['-f', 'workspace close'], { stdio: 'ignore' }); } catch { return; } await sleep(100); } };
+  const running = pattern => { try { execFileSync('pgrep', ['-f', pattern], { stdio: 'ignore' }); return true; } catch { return false; } };
+  const slowBody = target => ({ action: 'close', target, force: true });
+  writeFileSync(slowFile, '3000');
+  {
+    const b = await launch(['--allow-lifecycle'], { MAW_TEST_LIFECYCLE_RESPONSE_MS: '400', MAW_TEST_LIFECYCLE_CHILD_MS: '60000' });
+    const B = body => post(b.url, '/api/lifecycle', body);
+    const racer = `${rid('racer')}:p1`;
+    const first = await json(await B(slowBody(racer)));
+    eq([first.status, first.body.result], [200, 'running'], `a slow action answers 'running': ${JSON.stringify(first.body)}`);
+    const twice = await json(await B(slowBody(racer)));
+    eq([twice.status, twice.body.error], [409, 'lifecycle_busy'], 'a second request for the same space is busy');
+    const other = await json(await B({ action: 'kill', target: racer }));
+    eq([other.status, other.body.error], [409, 'lifecycle_busy'], 'a different action on the same space is busy too');
+    eq(calls().filter(a => verbOf(a) === 'workspace close' && a.includes(rid('racer'))).length, 1, 'the busy requests ran nothing: herdr saw one close of the space');
+    for (const name of ['aux2', 'aux3', 'aux4']) {
+      const r = await json(await B(slowBody(`${rid(name)}:p1`)));
+      eq([r.status, r.body.result], [200, 'running'], `${name} runs alongside (4 children is the cap)`);
+    }
+    const capped = await json(await B(slowBody(`${rid('aux5')}:p1`)));
+    eq([capped.status, capped.body.error], [429, 'lifecycle_capacity'], 'the fifth child is refused');
+    ok(running(`close ${racer} --session default --force`), 'the CLI child is running before shutdown');
+    b.child.kill('SIGTERM');
+    await new Promise(done => b.child.once('exit', done));
+    await sleep(700);
+    ok(!running(`close ${racer} --session default --force`), 'the CLI child was killed when the server shut down');
+    await settle();
+  }
+
+  // --- hardening: the 'running' path's late result, timeouts and crashes -----------------------
+  {
+    const c = await launch(['--allow-lifecycle'], { MAW_TEST_LIFECYCLE_RESPONSE_MS: '300', MAW_TEST_LIFECYCLE_CHILD_MS: '1500' });
+    const lag = `${rid('lagger')}:p1`;
+    const r = await json(await post(c.url, '/api/lifecycle', slowBody(lag)));
+    eq([r.status, r.body.result], [200, 'running']);
+    await sleep(2200);
+    const lateFeed = (await (await fetch(c.url + '/api/feed', { headers: { Authorization: `Bearer ${token}` } })).json()).events.filter(e => e.route === 'lifecycle');
+    ok(lateFeed.some(e => e.state === 'running') && lateFeed.some(e => e.state === 'failed' && (e.error ?? '').startsWith('lifecycle_timeout')), `the late outcome reaches the feed: ${JSON.stringify(lateFeed)}`);
+    const again = await json(await post(c.url, '/api/lifecycle', slowBody(lag)));
+    ok(again.status !== 409 || again.body.error !== 'lifecycle_busy', 'the space is free again once the child ended');
+    c.child.kill('SIGTERM');
+    await settle();
+    writeFileSync(slowFile, '');
+  }
+  {
+    writeFileSync(slowFile, '3000');
+    const t = await launch(['--allow-lifecycle'], { MAW_TEST_LIFECYCLE_RESPONSE_MS: '6000', MAW_TEST_LIFECYCLE_CHILD_MS: '800' });
+    const T = body => post(t.url, '/api/lifecycle', body);
+    const started = Date.now();
+    const slow = await json(await T(slowBody(`${rid('stopper')}:p1`)));
+    eq([slow.status, slow.body.error], [504, 'lifecycle_timeout'], `a CLI past its limit is a 504: ${JSON.stringify(slow.body)}`);
+    ok(Date.now() - started < 4000, 'the 504 came at the child limit, not at the response budget');
+    await settle();
+    writeFileSync(slowFile, 'die');
+    const crash = await json(await T(slowBody(`${rid('aux5')}:p1`)));
+    eq([crash.status, crash.body.error], [502, 'lifecycle_failed'], `a CLI that dies on a signal is a 502: ${JSON.stringify(crash.body)}`);
+    await settle();
+    // a fast action leaves no response timer behind: the server exits at once on SIGTERM
+    writeFileSync(slowFile, '');
+    const fast = await json(await T({ action: 'close', target: `${rid('lagger')}:p1`, force: true }));
+    ok(fast.status === 200 || fast.status === 404 || fast.status === 409, `fast action answered ${fast.status}`);
+    const stopped = Date.now();
+    t.child.kill('SIGTERM');
+    await new Promise(done => t.child.once('exit', done));
+    ok(Date.now() - stopped < 3000, `the server exited promptly after a fast action (${Date.now() - stopped} ms)`);
+  }
+
   child.kill('SIGTERM');
-  console.log(`PASS lifecycle serve: ${checks} checks (off by default, auth/origin as /api/send, kill/restart/close argv, substring/ambiguous/unknown refused, feed)`);
+  console.log(`PASS lifecycle serve: ${checks} checks (off by default, auth/origin as /api/send, kill/restart/close argv, substring/ambiguous/unknown refused, feed, busy/capacity/shutdown/timeout/crash, --herdr, entry path)`);
 } finally {
   for (const s of servers) s.kill('SIGKILL');
   try { for (const p of Object.values(JSON.parse(readFileSync(stateFile, 'utf8')).procs)) { try { process.kill(p.pid, 'SIGKILL'); } catch {} } } catch {}

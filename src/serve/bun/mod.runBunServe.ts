@@ -12,6 +12,8 @@ import { createAccessLog } from './mod.accessLog.ts';
 import { readJSON } from './mod.readJSON.ts';
 import { serveAPI } from './mod.serveAPI.ts';
 import { serveMCP } from './mod.serveMCP.ts';
+import { installHerdrShim } from './mod.installHerdrShim.ts';
+import { lifecycleChildren } from './mod.lifecycleState.ts';
 import { createPtySession } from './mod.createPtySession.ts';
 import { createSocketSession, type SocketData } from './mod.createSocketSession.ts';
 
@@ -20,6 +22,8 @@ export async function runBunServe(args: string[]): Promise<number> {
   const tokenHash = createHash('sha256').update(config.token).digest();
   const tokenConfigured = config.token.length > 0;
   config.token = '';
+  // The lifecycle route runs the plugin CLI, which finds herdr on PATH: make that the same --herdr binary as every other route.
+  if (config.allowLifecycle) installHerdrShim(config.binary, config.dataDir);
   const backend = createHerdrBackend(config.binary, config.wakeEngine, config.explicitWakeEngine);
   const shutdown = new AbortController();
   const started = Date.now();
@@ -223,6 +227,7 @@ export async function runBunServe(args: string[]): Promise<number> {
     const stop = async () => {
       if (shutdown.signal.aborted) return;
       shutdown.abort(); tickets.clear();
+      for (const child of lifecycleChildren) child.kill('SIGTERM');
       for (const socket of sockets) { socket.data.session?.close(); socket.close(1001, 'server shutting down'); }
       let force: ReturnType<typeof setTimeout> | undefined;
       const forced = new Promise<void>(done => {
