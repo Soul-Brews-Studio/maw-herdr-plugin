@@ -27,6 +27,7 @@ import { cmdBreak } from './src/cli/mod.cmdBreak.mjs';
 import { cmdLayout } from './src/cli/mod.cmdLayout.mjs';
 import { cmdWhoami } from './src/cli/mod.cmdWhoami.mjs';
 import { cmdTree } from './src/cli/mod.cmdTree.mjs';
+import { clean, herdrMachine, promptArgv, readArgv, resolveMachineTarget, short } from './src/cli/mod.machineTarget.mjs';
 import { cmdRestore } from './src/cli/mod.cmdRestore.mjs';
 import { cmdWork } from './src/cli/mod.cmdWork.mjs';
 import { cmdWt } from './src/cli/mod.cmdWt.mjs';
@@ -76,6 +77,8 @@ const HELP = `maw herdr <ls|list|a|attach|wake|work|wt|handover|hey|peek|read|re
   hey <target> <message> [--dry]       submit a prompt to an agent (herdr's 'maw hey')
   peek <target> [--lines N] [--json] [--dry]
                                        read what an agent's pane is showing
+  hey|peek <machine>:<target> ...      the same on a machine from 'herdr machine list' (label, or a
+                                       prefix up to a '-'); only when nothing local matches
   resolve [<target>] [--json]          what a target resolves to, and how; never acts
   resolve --list [--json]              every worktree and space a target can name
   restart [<target>] [--channel <entry>|--no-channel] [--dry]
@@ -1098,7 +1101,23 @@ async function cmdHey(args) {
   const message = args.join(' ').trim();
   if (!message) throw new UsageError(`hey needs a message: maw herdr hey ${target} "<message>"`);
 
-  const hit = resolveAgent(pool, target, verb, { message });
+  let hit;
+  try { hit = resolveAgent(pool, target, verb, { message }); } catch (err) {
+    // Local always wins; only a clean miss may mean "a machine herdr knows".
+    const remote = err instanceof TargetError && (err.code === 'not-found' || err.code === 'empty') ? await resolveMachineTarget(target) : null;
+    if (!remote) throw err;
+    const tag = `${C.cyan}${clean(remote.machine)}${C.off} ${C.dim}${clean(remote.agent.pane_id)} · ${clean(remote.agent.terminal_title_stripped)} · ${clean(remote.agent.agent_status)}${C.off}`;
+    console.log(`  ${tag}`);
+    if (dryRun) {
+      console.log(`  ${C.dim}would run:${C.off} herdr --machine ${remote.machine} agent prompt ${remote.agent.pane_id} ${JSON.stringify(short(message))}`);
+      console.log(`  ${C.dim}matched by ${remote.how} · nothing was sent${C.off}`);
+      return;
+    }
+    await herdrMachine(remote.machine, promptArgv(remote.agent.pane_id, message));
+    console.log(`  sent ${C.dim}(matched by ${remote.how})${C.off}`);
+    console.log(`  read it back: maw herdr peek ${clean(remote.machine)}:${clean(remote.agent.pane_id)}`);
+    return;
+  }
   console.log(`  ${statusDot(hit.status)} ${C.cyan}${label(hit)}${C.off} ${C.dim}${hit.pane} · ${hit.agent} · ${hit.status} · ${hit.session}${C.off}`);
   if (dryRun) {
     console.log(`  ${C.dim}would run:${C.off} herdr --session ${hit.session} agent prompt ${hit.pane} ${JSON.stringify(message)}`);
@@ -1149,7 +1168,28 @@ async function cmdPeek(args) {
   if (!target) throw new UsageError('peek needs a target: maw herdr peek <target> [--lines N]\n  across the federation: maw herdr peek <node>:<pane>');
   if (rest.length) throw new UsageError(`unknown argument: ${rest[0]}`);
 
-  const hit = resolveAgent(pool, target, verb);
+  let hit;
+  try { hit = resolveAgent(pool, target, verb); } catch (err) {
+    const remote = err instanceof TargetError && (err.code === 'not-found' || err.code === 'empty') ? await resolveMachineTarget(target) : null;
+    if (!remote) throw err;
+    const pane = remote.agent.pane_id;
+    const meta = { machine: clean(remote.machine), pane: clean(pane), title: clean(remote.agent.terminal_title_stripped), status: clean(remote.agent.agent_status) };
+    if (dry) {
+      if (json) return void console.log(JSON.stringify({ command: 'peek', dry: true, ...meta, how: remote.how }));
+      console.log(`  ${C.cyan}${meta.machine}${C.off} ${C.dim}${meta.pane} · ${meta.title} · ${meta.status}${C.off}`);
+      console.log(`  ${C.dim}would run:${C.off} herdr --machine ${remote.machine} ${readArgv(pane, lines).join(' ')}`);
+      console.log(`  ${C.dim}matched by ${remote.how} · nothing was read${C.off}`);
+      return;
+    }
+    const text = clean(await herdrMachine(remote.machine, readArgv(pane, lines)), true);
+    if (json) return void console.log(JSON.stringify({ command: 'peek', ...meta, source: 'visible', lines, text }));
+    console.log(`  ${C.cyan}${meta.machine}${C.off} ${C.dim}${meta.pane} · ${meta.title} · ${meta.status}${C.off}`);
+    console.log(`${C.dim}${'─'.repeat(60)}${C.off}`);
+    console.log(text.replace(/\n+$/, ''));
+    console.log(`${C.dim}${'─'.repeat(60)}${C.off}`);
+    console.log(`  ${C.dim}visible viewport, last ${lines} lines · talk back: maw herdr hey ${meta.machine}:${meta.pane} "…"${C.off}`);
+    return;
+  }
   if (dry) {
     if (json) {
       console.log(JSON.stringify({ command: 'peek', dry: true, pane: hit.pane, session: hit.session, workspace: hit.workspace, agent: hit.agent, status: hit.status, how: hit.how }));

@@ -42,7 +42,7 @@ maw herdr wt <slug> [--base REF] [--issue N] [--engine claude|codex|omx] [--brie
                                 #   locked, token fixed, engine started via the pane's shell, agent named, briefed by pane id
 maw herdr handover <space> <oracle> [--issue N]  # hand a space's repo to another oracle: wt in its repo, first step
                                 #   /incubate <org>/<repo> --wt <slug>; the old space closes only when clean AND its agent idle
-maw herdr hey <target> <msg>    # submit a prompt to an agent
+maw herdr hey <target> <msg>    # submit a prompt to an agent  (or <machine>:<target>)
 maw herdr peek <target>         # read what an agent's pane shows [--lines N]
 maw herdr resolve [<target>]    # what a target resolves to, and how; never acts
 maw herdr restart [<target>]    # quit the agent, relaunch it in the same pane and name
@@ -298,6 +298,22 @@ $ maw herdr peek neo-oracle
 scrollback. herdr's own default (`recent`) drives the pane's real mouse-scroll
 to fetch it, which is slow (13.8s vs ~0.1s, measured) and visibly hijacks the
 operator's terminal. `--lines` (default 40) only trims what's already in view.
+
+#### On another machine
+
+```bash
+maw herdr hey boxb-teamx:neo "run the suite"     # <machine>:<target>
+maw herdr peek boxb:neo --lines 20               # a prefix up to a '-' asks every boxb-* machine
+maw herdr hey boxb-teamx:neo "…" --dry           # shows the machine, pane and the call; sends nothing
+```
+
+`<machine>` is an enabled label from `herdr machine list`; herdr's own ssh setup does the reaching
+(`herdr --machine <label> agent list|prompt|read`), so there is no listener, no token and nothing new for `serve`.
+Local always wins: the target is resolved locally first, and only a miss whose part before the first `:` is a machine
+goes remote. A prefix matching several machines must find the agent on exactly one, else the candidates are listed as
+`<label>:<pane> <title>`. On the machine the target matches a pane id, a title, the title with `-oracle` added or
+removed, then the folder name of the cwd. Everything that comes back is untrusted: capped at 4 MiB, 15 s per call, and
+escape sequences, control and bidi/zero-width characters are removed before printing.
 
 ### Watch and inbox — the return path for hey
 
