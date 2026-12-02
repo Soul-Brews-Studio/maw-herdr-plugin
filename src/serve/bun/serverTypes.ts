@@ -7,6 +7,8 @@ export interface ServeConfig {
   tokenFile?: string;
   /** Mount MCP at /mcp on this listener (serve --mcp). */
   mcp?: boolean;
+  /** serve --allow-lifecycle: enables POST /api/lifecycle (restart, kill, close). Off by default. */
+  allowLifecycle?: boolean;
   insecure?: boolean;
   accessLog?: boolean;
   allowOrigins?: string[];

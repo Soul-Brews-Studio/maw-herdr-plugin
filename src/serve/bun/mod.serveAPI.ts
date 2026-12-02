@@ -1,5 +1,6 @@
 import { serveFeedActivity } from './mod.serveFeedActivity.ts';
 import type { createDeliveryFeed } from './mod.createDeliveryFeed.ts';
+import { serveLifecycle } from './mod.serveLifecycle.ts';
 import { serveSend } from './mod.serveSend.ts';
 import type { createDeliveryDedup } from './mod.createDeliveryDedup.ts';
 import { serveWorktrees } from './mod.serveWorktrees.ts';
@@ -20,6 +21,7 @@ export async function serveAPI(request: Request, path: string, config: ServeConf
       const state = await backend.wake(body.target, signal, 'task' in body && typeof body.task === 'string' ? body.task : undefined);
       return { ok: true, target: body.target, state };
     }
+    case '/api/lifecycle': return serveLifecycle(request, config, signal, history);
     case '/api/send': return serveSend(request, config, backend, signal, delivery, history);
     case '/api/sessions': return backend.sessions(signal);
     case '/api/capture': {

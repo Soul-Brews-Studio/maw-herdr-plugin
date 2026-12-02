@@ -90,7 +90,7 @@ export async function runBunServe(args: string[]): Promise<number> {
             return new Response(null, { status: 204, headers });
           }
         }
-        const allowed = path === '/api/auth/ws-ticket' || path === '/api/send' || path === '/api/wake' || path === '/api/worktrees/cleanup' ? ['POST'] : ['/api/asks', '/api/ui-state', '/api/feed'].includes(path) ? ['GET', 'POST'] : ['GET'];
+        const allowed = path === '/api/auth/ws-ticket' || path === '/api/send' || path === '/api/wake' || path === '/api/lifecycle' || path === '/api/worktrees/cleanup' ? ['POST'] : ['/api/asks', '/api/ui-state', '/api/feed'].includes(path) ? ['GET', 'POST'] : ['GET'];
         const methodError = () => { headers.set('Allow', allowed.join(', ')); return failure(405, 'method_not_allowed'); };
         let readOnly = false;
         if (path === '/ws' || path === '/ws/pty') {
@@ -124,7 +124,7 @@ export async function runBunServe(args: string[]): Promise<number> {
           }
           return failure(400, 'websocket_request_invalid');
         }
-        const WRITE_ROUTES = new Set(['/api/send', '/api/wake', '/api/worktrees/cleanup']);
+        const WRITE_ROUTES = new Set(['/api/send', '/api/wake', '/api/lifecycle', '/api/worktrees/cleanup']);
         // A send refused for want of the token, over POST /api/send or MCP herdr_send.
         const recordAuthReject = () => deliveryHistory.append({ timestamp: Math.floor(Date.now() / 1000), kind: 'message', direction: 'inbound', state: 'failed', route: 'auth', event: 'auth-reject', decision: 'operator_token_required', source: 'herdr', from: '', to: '', target: '', text: '', oracle: '' });
         const isWrite = path !== '/api/auth/ws-ticket' && (request.method === 'POST' || WRITE_ROUTES.has(path));
@@ -197,6 +197,7 @@ export async function runBunServe(args: string[]): Promise<number> {
   if (config.accessLog) console.error('maw herdr serve: access log on (--no-access-log to silence).');
   if (config.allowOrigins?.length) console.error(`maw herdr serve: extra allowed origins — ${config.allowOrigins.join(', ')}`);
   console.error(`maw herdr serve: http://${displayHost}:${server.port}${config.engine ? '/api/herdr' : ''} (Bun/TypeScript; ${config.engine ? 'engine child; gateway authenticates remote clients' : config.demoWrites ? 'DEMO read/write; no token required' : config.insecure ? 'INSECURE read-only demo; no token required' : 'operator token required; core dashboard only'})`);
+  if (config.allowLifecycle) console.error('maw herdr serve: lifecycle on — POST /api/lifecycle can restart, kill or close agents (--allow-lifecycle).');
   if (config.mcp) console.error(`maw herdr serve: MCP at http://${displayHost}:${server.port}/mcp (read tools follow the mode; write tools always require the operator token)`);
   if (config.insecure) {
     // Loopback is not a boundary against a browser: any page the operator

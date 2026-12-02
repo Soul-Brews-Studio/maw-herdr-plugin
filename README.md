@@ -439,7 +439,8 @@ Coverage vs. the legacy `maw serve`/God UI contract — not full parity:
 | Prompt delivery | `POST /api/send` → `[node:oracle]` sender tag, literal attachments, draft/blocked/changed-pane refusal, `delivered`/`queued`/`accepted` receipt |
 | Fleet wake | `POST /api/wake` with a `task` → new/reused worktree |
 | MCP | `--mcp` → `/mcp` on the same listener (see below) |
-| Not included | full lifecycle control, inbound pairing, config mutation |
+| Lifecycle | `POST /api/lifecycle` — restart, kill, close; off unless `--allow-lifecycle` (see below) |
+| Not included | sleep and stop over the API (no `maw herdr` verb), inbound pairing, config mutation |
 
 `POST /api/send` receipts name what was observed, never that the agent read
 the prompt: `accepted` is herdr taking it, `delivered` is the input box seen
@@ -558,6 +559,39 @@ see, so there are no wildcards.
 An extension sends `Origin: chrome-extension://<id>`. It is never built in and
 never counts as loopback: only the exact id given to `--allow-origin` gets in,
 and it still needs the token for `/api/auth/ws-ticket` before `/ws/pty`.
+
+### Lifecycle over the API (`--allow-lifecycle`)
+
+`POST /api/lifecycle` is **off by default**. Start the server with `--allow-lifecycle`
+to enable it; without the flag it answers `403 lifecycle_disabled` and names the flag.
+The flag needs the operator token, so it is refused with `--demo`, `--insecure-no-token`
+and `--engine`. The route has the same guards as `POST /api/send`: bearer token, loopback
+Host, exact Origin allowlist, JSON only, body capped at 8 KiB.
+
+```bash
+maw herdr serve --token-file ~/.maw-herdr-token --allow-lifecycle
+curl -sS -X POST http://127.0.0.1:3457/api/lifecycle \
+  -H "Authorization: Bearer $(cat ~/.maw-herdr-token)" -H 'Content-Type: application/json' \
+  --data '{"action":"restart","target":"wB:p1"}'
+```
+
+| `action` | Runs | Notes |
+|---|---|---|
+| `restart` | `maw herdr restart <pane>` | quit and relaunch in the same pane, same name |
+| `kill` | `maw herdr kill <pane>` | Ctrl-C until the process is gone; pane and space stay |
+| `close` | `maw herdr close <pane>` | closes the space; `"force": true` is `--force` |
+
+`sleep` and `stop` are not supported (`400 action_not_supported`): this plugin has no
+`maw herdr` verb for either, and the server does not invent one. The target is an
+exact name, path or pane id, resolved by the CLI's own destructive-verb rules, never a
+substring and never `self`; unknown is `404`, ambiguous or refused is `409`, and nothing
+runs. The CLI's safety refusals apply (close with a live agent or job needs `force`);
+`force` is accepted for `close` only. The server runs the plugin's own CLI as an argument
+array (no shell), using `herdr` from `PATH` as the CLI does. The receipt is
+`{ "ok": true, "action", "target", "result": "done" }`; a restart that outlasts 12 s
+answers `result: "running"` and its outcome lands in `/api/feed`. Every call, refused
+or not, is appended to `/api/feed` as `kind: "lifecycle"` with the action, target,
+result and the request Origin.
 
 `--access-log` prints an nginx-style line per request to stderr as it happens,
 and is on by default under `--insecure-no-token`. Tokens and tickets never reach

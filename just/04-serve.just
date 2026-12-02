@@ -13,6 +13,8 @@ bun-check:
     MAW_TARGET_ENTRY="$output/index.js" bun utils/smoke-target-grammar.mjs
     bun utils/smoke-lifecycle.mjs
     MAW_LIFECYCLE_ENTRY="$output/index.js" bun utils/smoke-lifecycle.mjs
+    bun utils/smoke-lifecycle-serve.mjs
+    MAW_LIFECYCLE_SERVE_ENTRY="$output/index.js" bun utils/smoke-lifecycle-serve.mjs
     bun utils/smoke-join-break-layout.mjs
     MAW_LAYOUT_ENTRY="$output/index.js" bun utils/smoke-join-break-layout.mjs
     bun utils/smoke-restore.mjs
