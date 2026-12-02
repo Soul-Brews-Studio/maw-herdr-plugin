@@ -461,19 +461,22 @@ the shape `maw consent` reads, and the answer is
 
 - The PIN is never in the response, the log or the feed; it sits in a 0600
   `<id>.pin` file beside the request on the receiving machine. A human approves
-  with the CLI, then the peer sends again. The PIN file is deleted once the
-  request is approved, rejected or expired, and a decided request record goes after
-  an hour.
+  with the CLI, then the peer sends again. The PIN file is deleted lazily, on the next
+  consent request or the next trusted send (at most every 5 s) after the request is
+  approved, rejected or expired, not at the moment of the decision; a decided request
+  record goes an hour later. A PIN file with no request beside it is only treated as
+  stale after 10 s. A node that was rejected is not remembered: it can ask again at
+  once and gets a new request and PIN.
 - Approval is per node, not per message: it trusts every later send from that node
   name. The approver sees the first message only: the request record carries
   `target`, `text` (control and bidi characters replaced by spaces) and a `note`
   saying so; `maw consent list` shows the summary `"<text>" -> <target>`.
 - A send with no `X-Maw-From` is refused (`400 sender_required`), and a sender that
   names this server's own node gets no exemption: both would be a free bypass. A
-  local operator declares a name and trusts it once, `maw trust add <name> <node>`.
+  local operator declares a name and trusts it once, `maw trust add <name> <node>` with a name that is not the node itself (the refusal message prints a ready command).
   A malformed sender is `400 invalid_sender`.
 - Limits: 20 pending requests, one per declared node, 10 minutes each (`429`). At
-  most 10 slots go to nodes that the maw config does not name in `namedPeers`, so a
+  most 10 slots go to nodes that the config does not name (`namedPeers` in the maw config, else the peers in `peers.json`, the list `/api/config` reports), so a
   token holder inventing node names cannot lock out a configured peer.
 - Every held or refused attempt appears in `/api/feed` (route `consent`, no PIN).
 
@@ -483,11 +486,11 @@ Paths checked, all behind the same gate or refused while the flag is on:
 |---|---|
 | `POST /api/send`, `inbox:true` too | gated |
 | MCP `herdr_send` (forwards the caller's `X-Maw-From`) | gated |
-| `POST /api/wake` with a `task`, and MCP `herdr_wake` with a `task` | gated |
+| `POST /api/wake` (with or without a `task`), and MCP `herdr_wake` | gated |
 | `--engine` routes (`/api/herdr/send`, `/api/herdr/wake`) | gated, same code |
 | WebSocket `/ws` frames `send` and `wake` | refused: `consent_gate_refuses_socket_writes` |
 | `/ws/pty` (raw terminal keystrokes, and its ticket) | refused: `403 consent_gate_refuses_terminal` |
-| `/api/wake` without a `task`, `/api/worktrees/cleanup`, `/api/feed`, `/api/ui-state`, `/api/asks` | not gated: they carry no caller text into a pane |
+| `/api/worktrees/cleanup`, `/api/feed`, `/api/ui-state`, `/api/asks` | not gated: they carry no caller text into a pane |
 
 So the dashboard cannot send or open a terminal while the flag is on.
 

@@ -11,6 +11,7 @@ import { requestOrigin } from './mod.requestOrigin.ts';
 import { createAccessLog } from './mod.accessLog.ts';
 import { readJSON } from './mod.readJSON.ts';
 import { serveAPI } from './mod.serveAPI.ts';
+import { viaMcp } from './mod.viaMcp.ts';
 import { serveMCP } from './mod.serveMCP.ts';
 import { createPtySession } from './mod.createPtySession.ts';
 import { createSocketSession, type SocketData } from './mod.createSocketSession.ts';
@@ -146,7 +147,7 @@ export async function runBunServe(args: string[]): Promise<number> {
               const url = new URL(route, 'http://127.0.0.1');
               for (const [key, value] of Object.entries(init?.query ?? {})) url.searchParams.set(key, value);
               const body = init?.body === undefined ? undefined : JSON.stringify(init.body);
-              const synthetic = new Request(url, body === undefined ? { method: 'GET' } : { method: 'POST', headers: { 'Content-Type': 'application/json', ...(request.headers.get('X-Maw-From') ? { 'X-Maw-From': request.headers.get('X-Maw-From')! } : {}) }, body });
+              const synthetic = new Request(url, body === undefined ? { method: 'GET' } : { method: 'POST', headers: { 'Content-Type': 'application/json', ...(request.headers.get('X-Maw-From') ? { 'X-Maw-From': request.headers.get('X-Maw-From')! } : {}) }, body }); viaMcp.add(synthetic);
               return serveAPI(synthetic, route, config, backend, started, signal, delivery, deliveryHistory);
             } }, headers));
         }
@@ -195,6 +196,7 @@ export async function runBunServe(args: string[]): Promise<number> {
     },
     error() { return Response.json({ error: 'request_failed' }, { status: 500, headers: { 'Cache-Control': 'no-store' } }); },
   });
+  config.port = server.port;   // a listen port of 0 becomes the real one, for the fix commands the consent gate prints
   const hostname = server.hostname || config.hostname;
   const displayHost = hostname.includes(':') ? `[${hostname}]` : hostname;
   if (config.accessLog) console.error('maw herdr serve: access log on (--no-access-log to silence).');

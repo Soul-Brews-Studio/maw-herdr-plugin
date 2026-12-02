@@ -42,13 +42,14 @@ export function requestConsent(from: string, to: string, what: string, target: s
     catch (error) { try { unlinkSync(tmp); } catch { /* gone */ } throw error; }
   };
   const shown = cleanDisplay(text, 500);
-  write(`${id}.pin`, `${pin}\n`);
+  // The request file first, then the PIN: a server sharing this directory never sees a PIN with no request.
   write(`${id}.json`, `${JSON.stringify({ id, from, to, action: 'hey',
     summary: `"${cleanDisplay(text, 120)}" -> ${cleanDisplay(target, 60)}`,
     target: cleanDisplay(target, 200), text: shown, kind: what,
     note: `Approving trusts the whole node "${from}" for every later send, not just this message. The node name is a claim the sender wrote; this server did not verify it.`,
     pinHash: createHash('sha256').update(pin).digest('hex'),
     createdAt: new Date(now).toISOString(), expiresAt: new Date(now + TTL_MS).toISOString(), status: 'pending' }, null, 2)}\n`);
+  write(`${id}.pin`, `${pin}\n`);
   try { chmodSync(dir, 0o700); } catch { /* not ours to tighten */ }
   return { id, created: true };
 }

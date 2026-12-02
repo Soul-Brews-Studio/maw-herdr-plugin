@@ -59,8 +59,8 @@ digits, `.`, `-`, `_` each) and that node must be trusted in the trust file.
 
 Delivery paths: `POST /api/send` (also `inbox:true`), MCP `herdr_send` (the
 caller's `X-Maw-From` is forwarded into the internal request), `POST /api/wake`
-and MCP `herdr_wake` when a `task` is given, and the `--engine` routes share the
-same code. WebSocket `send` and `wake` frames and `/ws/pty` (raw keystrokes, with
+and MCP `herdr_wake` (every wake, with or without a `task`: `agent start` types a
+launch command into a pane), and the `--engine` routes share the same code. WebSocket `send` and `wake` frames and `/ws/pty` (raw keystrokes, with
 its ticket) have no sender to attribute, so they are refused while the flag is on.
 
 Files, the ones `maw trust` and `maw consent` use (state dir is `$MAW_HOME`, else
@@ -76,16 +76,23 @@ override):
   Control, format (bidi) and separator characters are replaced by spaces in
   everything a human reads.
 - `<state>/consent-pending/<id>.pin`, 0600, the plain PIN. The core plugin never
-  deletes a request file, it only rewrites `status`, so the server sweeps: a PIN
-  file goes as soon as its request is not live pending, an expired request is
-  deleted, a decided one after an hour.
+  deletes a request file, it only rewrites `status`, so the server sweeps, lazily:
+  on the next consent request, or the next trusted send (at most every 5 s), not
+  at the moment of the decision. A PIN file whose request is no longer live pending
+  is deleted, an expired request is deleted, a decided one after an hour. A PIN file
+  with no request beside it counts as stale only after 10 s (the request file is
+  written first, the PIN second), so a second server sharing the directory cannot
+  sweep a PIN being written.
 
 Approval is per node. Approving trusts every later send from that node name, and
 the approver sees only the first message, which the record (`target`, `text`,
 `note`) shows. Limits: 20 pending, one per declared node, 10 minutes each; at
-most 10 slots for nodes the maw config does not list in `namedPeers`, so one
+most 10 slots for nodes the config does not name (`namedPeers`, else the peers in
+`peers.json`: the list `/api/config` reports), so one
 token holder inventing names cannot starve a configured peer (it can still fill
-those 10). Held and refused attempts are in `/api/feed`.
+those 10). A rejected node is not remembered: it can ask again at once and gets a
+new request and PIN, so a human who keeps rejecting is asked again; a stated
+limit, not handled here. Held and refused attempts are in `/api/feed`.
 
 Honest limits. The gate keys on a claim. Anyone holding the operator token can
 write `X-Maw-From: neo:white` for a trusted `white` and pass. It stops honest
@@ -142,7 +149,8 @@ added. One identity keypair per machine. The public key is 32 raw bytes, base64u
 ### 3.2 What is signed (v4)
 
 Headers, all required: `X-Maw-From: oracle:node`, `X-Maw-Key-Id` (the sender's),
-`X-Maw-Timestamp` (unix seconds), `X-Maw-Nonce` (base64url, 16 random bytes),
+`X-Maw-Timestamp` (unix seconds), `X-Maw-Nonce` (base64url of exactly 16 random bytes, so exactly 22 characters;
+any other length is `400 bad_nonce`),
 `X-Maw-Signature-V4` (base64url), `X-Maw-Auth-Version: v4`.
 
 Signed bytes, UTF-8, newline separated (no field can contain a newline):
@@ -160,6 +168,13 @@ maw-herdr-v4-request
 <X-Maw-From value>
 ```
 
+- **Sender node bound to its key (checked first).** The receiver looks up the key
+  by `X-Maw-Key-Id` and then requires that the node in the signed `X-Maw-From`
+  **equals the node that key was paired under**; a mismatch is `403
+  sender_key_mismatch`. The peer record binds `keyId` to one node name, and pairing
+  refuses a key already bound to another node. Without this, any paired peer could
+  sign `X-Maw-From: neo:white` with its own valid key and inherit the consent trust
+  of `white`. Consent (section 2) is then decided on the verified node only.
 - **Receiver keyId, not a node name.** Node names are not unique (they default to
   `local` or the hostname), so a signature bound to a name could be replayed to
   another machine with the same name and an empty nonce cache. The receiver's
@@ -177,30 +192,48 @@ maw-herdr-v4-request
 - Accept only `|now - timestamp| <= 120 s` (narrower than the old 300 s).
 - The nonce key is `(sender keyId, nonce)`. It is inserted **only after the
   signature verified**, so unsigned traffic cannot fill it.
-- Kept for 240 s (twice the window), in memory, at most 4096 entries in total and
+- Kept for 300 s: the 240 s span in which a request can be accepted (a timestamp
+  120 s behind to 120 s ahead) plus a 60 s margin, so an entry never expires while
+  its request could still pass. At most 4096 entries in total and
   at most 256 per sender keyId. A sender over its share gets `429
   nonce_quota`; other senders are unaffected, so a paired but hostile peer cannot
   lock the others out. A full cache refuses new requests rather than forget a nonce.
-- **Restart.** The nonce set is written to `<state>/nonces.json` (0600, atomic)
-  at most once per second and read back at start, so a request replayed after a
-  restart is still caught. If that file is missing or unreadable, the server
-  refuses any timestamp earlier than its own start time (no 5 s grace), and a peer
-  whose clock lags is told so with the offset and `date -u`. A clock that steps
-  backwards on the receiver does not reopen the window, because entries are kept
-  by their own insertion time on a monotonic clock, not by wall time.
+- **Restart and kill.** Two rules, both always on. (1) The start-time floor: a
+  timestamp earlier than this process's start time is refused (`clock_behind`,
+  naming the offset and `date -u`); a restart can therefore never accept anything
+  signed before it. (2) The nonce journal: each accepted nonce is appended to
+  `<state>/nonces.journal` (0600) and flushed **before the reply is sent**, and
+  read back at start. Rule 2 covers a sender whose clock runs ahead (its timestamp
+  can be later than the new start time), and a SIGKILL right after a reply; a once
+  per second snapshot would leave exactly that second replayable. An unreadable
+  journal is treated as empty and logged; rule 1 still holds. A clock that steps
+  backwards on the receiver does not reopen the window: entries expire by a
+  monotonic clock, not wall time.
 
 ### 3.4 Key identifiers and rotation (D9)
 
-A peer record holds up to two keys: `current` and `next` (each `keyId`, public
-key, `firstSeen`). Rotation: the peer generates a new key and signs a rotation
-message `maw-herdr-v4-rotate / peer node / old keyId / new public key / receiver
-keyId / timestamp` with the OLD key, sent to `POST /api/peer/rotate`. The
-receiver stores it as `next` and a human confirms it on the receiving machine
-(`maw consent` style, with a PIN, never automatic). After confirmation `next`
-becomes `current` and the old `keyId` is refused. A changed key that arrives
-any other way is refused and logged, never silently replaced. A lost key is
-`maw peers forget <peer>` plus a re-pair. Revocation of a stolen key is the same
-`forget`; the key takes effect on the receiver the moment the human runs it.
+A peer record binds one node name to a `current` key and at most one pending
+`next` (each: full `keyId`, public key, `firstSeen`). Rotation, signed by **both**
+keys: the peer generates a new key and sends `POST /api/peer/rotate` with a message
+`maw-herdr-v4-rotate / peer node / old keyId / new keyId / new public key / receiver
+keyId / timestamp` and two Ed25519 signatures over it, one by the OLD key (it is the
+peer) and one by the NEW key (it holds the new key). The receiver stores a single
+pending rotation per peer, with a 10-minute expiry, and **a pending rotation is not
+replaced** by another request while it lives (it can only be rejected by the human
+or expire), so a thief holding only the old key cannot overwrite a legitimate
+rotation, and cannot make the receiver switch on its own. Nothing changes until a
+human on the receiving machine confirms: the human compares the new key's full
+fingerprint with the real peer **out of band** (not over the same channel), then
+approves with a PIN in the `maw consent` style. A thief who rotates first still
+fails that comparison, and the human rejects it; the cost is that the thief can keep
+a pending rotation alive and delay the real one by up to 10 minutes per attempt (a
+stated limit; the human rejects, then the peer retries). After confirmation `next`
+becomes `current` and the old `keyId` is refused. A changed key that arrives any
+other way is refused and logged. A lost key is `maw peers forget <peer>` plus a
+re-pair. Revocation of a stolen key is the same `forget`, effective when the human
+runs it. Keys are always compared by full `keyId` (128 bits) or the full public key;
+the word fingerprint shown to humans is a display of the same hash and never the
+thing a program compares.
 
 ## 4. Proposal: pairing on the receiving side (answers D2, D7)
 
@@ -232,13 +265,16 @@ created on this machine.
 6. Pairing alone grants nothing: the peer is signature-identified, and delivery is
    still decided by consent (section 2).
 
-Guess cost. Online: 5 wrong attempts kill a code, so one code is guessed with
-probability 5 / 2^60 (about 4.3e-18) per code. Shorter codes were considered: at 8
-characters it is 5 / 2^40 (about 4.5e-12), still fine online but cheap to brute
-force offline from one captured proof (2^40 HMACs is minutes on a GPU), which is
-why the code is 60 bits and used only as an HMAC key. Offline: an observer of one
-exchange has about 2 minutes and one use window to recover a 60-bit code (2^60
-HMAC-SHA256 is far beyond that); after expiry the code is worthless.
+Guess cost. Wrong codes are not capped by killing the code (that would let anyone
+who can reach the port burn the budget and block pairing for the human). Instead
+the code is long and the wrong-code path is slow: a proof with a wrong code is
+answered after a fixed 1 s delay, at most 16 such answers wait at once, and a
+request with the **right** code is never delayed or counted. Online guessing is at
+most 16 per second for the 2 minutes a code lives, 1920 guesses, so a probability of
+about 1920 / 2^60 = 1.7e-15 per code. An 8-character code (2^40, about 1.1e12) was
+rejected: cheap to brute force offline from one captured proof (minutes on a GPU).
+Offline: an observer of one exchange has the 2 minutes of one use; 2^60 HMAC-SHA256
+is far beyond that, and after expiry the code is worthless.
 
 **Unauthenticated `/api/pair` and the AGENTS rule.** AGENTS.md requires the
 operator token for standalone HTTP even on loopback. `/api/pair` cannot require it
@@ -249,14 +285,16 @@ route set (section 3), accepts only POST with a 4 KiB body, does one write to
 exception, not a general relaxation; the owner signs it off with this document.
 
 **Rate limiting behind a tunnel.** The source address is always loopback, so a
-per-address limit does nothing. Limits that do work: the code itself (5 wrong
-attempts, 2 minutes, single use, whatever the source), a global 30 requests per
-minute on `/api/pair` with a short `Retry-After`, and one new code at a time.
-Attempt counting is done under one in-process lock around read-modify-write, so
-parallel attempts cannot exceed 5. Burning the 5 attempts kills only that code,
-the human sees "code burned, N bad attempts" and makes a new one; the cost to the
-attacker is a nuisance, not a bypass. When a tunnel forwards a client address
-header, it is recorded for the human but never used for limiting.
+per-address limit does nothing and none is used. What limits: the code itself
+(2 minutes, single use, whatever the source), the 1 s wrong-code delay with at most
+16 waiting (answers beyond that get `429` at once and cost the attacker nothing
+but also gain nothing), a 4 KiB body cap, and one live code at a time. Because a
+right code is never throttled or counted, an attacker who floods the port cannot
+stop the human's own pairing; at worst the human's request waits behind the flood
+for the connection slots the server already bounds (64 requests). Attempt state is
+kept in memory under one lock, not read-modify-write on a file. When a tunnel
+forwards a client address header, it is recorded for the human, never used for
+limiting.
 
 ## 5. Downgrade and `--require-signatures` (answers D6)
 

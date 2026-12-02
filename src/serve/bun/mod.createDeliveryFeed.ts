@@ -6,10 +6,10 @@ export type DeliveryEvent = {
 /** Delivery history, not observed tool-hook/status projection. */
 export function createDeliveryFeed() {
   const events: DeliveryEvent[] = [];
-  const truncate = (value: string, max: number) => Buffer.byteLength(value) <= max ? value : [...value].slice(0, max - 1).join('') + '…';
+  const truncate = (raw: string, max: number) => { const value = raw.toWellFormed(); return Buffer.byteLength(value) <= max ? value : [...value].slice(0, max - 1).join('') + '…'; };
   return {
     append(event: DeliveryEvent) {
-      events.push({ ...event, text: truncate(event.text, 2000), from: truncate(event.from, 2000), to: truncate(event.to, 2000), ...(event.error === undefined ? {} : { error: truncate(event.error, 1000) }), ...(event.lastLine === undefined ? {} : { lastLine: truncate(event.lastLine, 2000) }) });
+      events.push({ ...event, target: event.target.toWellFormed(), oracle: event.oracle.toWellFormed(), text: truncate(event.text, 2000), from: truncate(event.from, 2000), to: truncate(event.to, 2000), ...(event.error === undefined ? {} : { error: truncate(event.error, 1000) }), ...(event.lastLine === undefined ? {} : { lastLine: truncate(event.lastLine, 2000) }) });
       if (events.length > 200) events.splice(0, events.length - 200);
     },
     snapshot(limit?: number) {
