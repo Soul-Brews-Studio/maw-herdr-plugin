@@ -19,7 +19,12 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const TICKET_SH = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'herdr-ticket', 'ticket.sh');
+// From source this module is src/cli/, two levels below the plugin root; in a bundle it is
+// index.js at the root itself. Take the first place the script really is.
+const here = dirname(fileURLToPath(import.meta.url));
+export const TICKET_SH = [join(here, '..', '..'), here]
+  .map(root => join(root, 'scripts', 'herdr-ticket', 'ticket.sh'))
+  .find(path => existsSync(path)) ?? join(here, '..', '..', 'scripts', 'herdr-ticket', 'ticket.sh');
 
 export function cmdTicket(args) {
   if (!existsSync(TICKET_SH)) {
