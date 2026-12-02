@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 26.12.2-alpha.1412 — 2026-12-02
+
+- `tree`: the herdr layout as a tree (#127). `maw herdr tree [--session <s>] [--machine <label>] [--json]` draws
+  each session, its workspaces in sidebar order with pane and agent counts, and under a workspace the git worktree
+  it has open (matched by session and id). `[*]` working, `[!]` blocked. A label that is not plain ASCII is shown as
+  the checkout's folder name, so the columns line up. `--machine` asks a saved SSH machine through
+  `herdr --machine` (no branch there: git is on the other machine). Read-only; local data is the plugin's own
+  `ls --json`. `utils/smoke-tree.mjs`.
+- Fix `ticket --help` printing the script's own name (`ticket.sh ...`) instead of `maw herdr ticket`, and `ticket`
+  not finding its script from a bundled entry. The help-verbs smoke ran `ticket` with only the fake `herdr` on
+  PATH, so `bash` was never found and `just serve bun-check` stopped there on every machine; `ticket` alone now
+  also sees `/usr/bin:/bin`, and `bun-check` ships `scripts/` beside the bundle.
+
 - `wake` starts a Discord bot body with its own launch script (#124). When the oracle's folder has
   `.discord/launch.sh` or `discord/launch.sh` and the engine is claude, wake runs `RESUME=1 '<launch.sh>'` in the new
   pane instead of `herdr agent start --kind claude`, so the bot key (from pass), `--resume` and `--channels` come
