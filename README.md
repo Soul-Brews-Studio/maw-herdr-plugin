@@ -55,6 +55,8 @@ maw herdr join <target>...      # bring agents' real panes into your tab (alias:
 maw herdr break [<target>...]   # move panes out to a space of their own (alias: back) [--into|--label]
 maw herdr layout cols|rows|main # re-tile the tab you are in, keeping the panes' order
 maw herdr whoami                # the pane this really runs in — HERDR_PANE_ID goes stale on a move
+maw herdr tree                  # the layout as a tree: session → workspace → its worktree ([*] working, [!] blocked)
+maw herdr tree --machine <label>   # the same for a saved SSH machine (herdr machine list)
 maw herdr watch [<target>]      # be told when that agent finishes [--every] [--stop] [--list]
 maw herdr inbox                 # notes addressed to this pane (watch results, replies); read-only
 maw herdr reply <target> <text> # file an answer in that pane's inbox, signed by this pane
