@@ -36,6 +36,8 @@ export async function runLifecycleCLI(args: string[], childMs: number, graceMs =
   }, childMs);
   try {
     const code = await closed;
+    // The CLI has ended: a limit that fires during the cleanup below must not turn its result into a timeout.
+    clearTimeout(timer);
     // The CLI is done (or killed); anything it left in the group is stopped before the caller's lock is released.
     if (child.pid && groupAlive(child)) {
       signalLifecycleGroup(child, 'SIGTERM');

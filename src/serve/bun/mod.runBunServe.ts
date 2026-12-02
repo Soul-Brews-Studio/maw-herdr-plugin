@@ -25,6 +25,8 @@ export async function runBunServe(args: string[]): Promise<number> {
   config.token = '';
   // The lifecycle route runs the plugin CLI, which finds herdr on PATH: make that the same --herdr binary as every other route.
   const shimDir = config.allowLifecycle ? installHerdrShim(config.binary, config.dataDir) : undefined;
+  // Also on any exit this function does not reach stop() for (the port is taken, an uncaught error): removal is idempotent.
+  if (shimDir) process.once('exit', () => removeHerdrShim(shimDir));
   const backend = createHerdrBackend(config.binary, config.wakeEngine, config.explicitWakeEngine);
   const shutdown = new AbortController();
   const started = Date.now();

@@ -444,6 +444,14 @@ else if (verb === 'agent start') {
     eq(r.status, 404, 'the surviving server still resolves through its shim');
     s2.child.kill('SIGTERM'); await new Promise(done => s2.child.once('exit', done));
     eq(listShims().length, before, 'no shim directory is left after both servers stop');
+    // round 3: a start that fails after the shim was made (the port is taken) leaves no shim directory
+    const { createServer } = await import('node:net');
+    const holder = createServer(); await new Promise(done => holder.listen(0, '127.0.0.1', done));
+    const failed = spawn(runtime, [entry, 'serve', '--token-file', tokenFile, '--listen', `127.0.0.1:${holder.address().port}`, '--herdr', fake, '--data-dir', join(tmp, 'data'), '--allow-lifecycle'], { env: baseEnv, cwd: tmp, stdio: 'ignore' });
+    const code = await new Promise(done => failed.once('exit', done));
+    holder.close();
+    ok(code !== 0, 'a server whose port is taken exits non-zero');
+    eq(listShims().length, before, 'a failed start leaves no shim directory');
   }
 
   child.kill('SIGTERM');

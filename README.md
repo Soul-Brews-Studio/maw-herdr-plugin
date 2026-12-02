@@ -602,7 +602,11 @@ is stopped after 180 s (`504 lifecycle_timeout`); a CLI that crashes or cannot s
 are signalled as one process group, and the space stays busy until they are gone. A
 `restart` stopped part-way can leave the agent quit and not relaunched: the feed shows
 `lifecycle_timeout` for it, and `maw herdr wake <name>` starts it again. Two servers on
-one machine do not see each other's limits.
+one machine do not see each other's limits. `503 herdr_unavailable` means herdr itself could
+not be queried. A server that is killed outright (`SIGKILL`) cannot stop a CLI run it
+started; that run finishes on its own. Servers sharing a data dir must share a PID
+namespace: at start a server removes the `--herdr` link directories of pids that are no
+longer alive.
 
 `--access-log` prints an nginx-style line per request to stderr as it happens,
 and is on by default under `--insecure-no-token`. Tokens and tickets never reach
