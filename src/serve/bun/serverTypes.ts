@@ -9,6 +9,8 @@ export interface ServeConfig {
   mcp?: boolean;
   insecure?: boolean;
   accessLog?: boolean;
+  /** --require-consent: inbound sends from an untrusted declared peer wait for a human. */
+  requireConsent?: boolean;
   allowOrigins?: string[];
   demoMinutes?: number;
   /** --demo: writes open without a token until demoExpiresAt (epoch ms). */

@@ -37,6 +37,8 @@ bun-check:
     bun utils/smoke-attach-focus.mjs
     MAW_ATTACH_ENTRY="$output/index.js" bun utils/smoke-attach-focus.mjs
     bun utils/smoke-bun-serve.mjs
+    bun utils/smoke-consent.mjs
+    MAW_CONSENT_ENTRY="$output/index.js" bun utils/smoke-consent.mjs
     bun utils/smoke-federation-config.ts
     node utils/smoke-federation-serve.mjs
     bun utils/smoke-maw-config.ts

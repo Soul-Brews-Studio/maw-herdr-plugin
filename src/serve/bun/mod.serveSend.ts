@@ -1,6 +1,7 @@
 import type { createDeliveryFeed } from './mod.createDeliveryFeed.ts';
 import type { createDeliveryDedup } from './mod.createDeliveryDedup.ts';
 import { claimDelivery } from './mod.claimDelivery.ts';
+import { gateConsent } from './mod.gateConsent.ts';
 import { formatSenderMessage } from './mod.formatSenderMessage.ts';
 import { readJSON } from './mod.readJSON.ts';
 import { readMawConfig } from './mod.readMawConfig.ts';
@@ -77,6 +78,7 @@ export async function serveSend(request: Request, config: ServeConfig, backend: 
     history?.append({timestamp:Math.floor(Date.now()/1000),kind:'message',direction:'inbound',state:'failed',route:'validate',target:body.target ?? '',text:body.text ?? '',from:'',to:'',oracle:'',source:'herdr',error:'empty-target'});
     throw new HTTPError(400, 'empty-target', {ok:false,error:'empty-target',state:'failed'});
   }
+  gateConsent(request, config, body.target, body.text ?? '');
   if (body.inbox) {
     if (!backend.inbox) throw new HTTPError(501, 'send_options_not_supported');
     const claim = await claimDelivery(request, body.target, body.text ?? '', originalText ?? '', 'inbox', config, backend, delivery, signal);

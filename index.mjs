@@ -122,6 +122,7 @@ const HELP = `maw herdr <ls|list|a|attach|wake|work|wt|handover|hey|peek|read|re
         --token-file PATH             required operator token file
         [--herdr PATH] [--data-dir PATH]
         [--mcp]                       also serve MCP at /mcp (writes always need the token)
+        [--require-consent]           hold sends from an untrusted declared peer until maw consent approve
   ticket <pick|open|continue|status>   one GitHub issue -> one worktree -> an agent (/herdr-ticket);
                                        --json for the oracle apps
   federation [--json]                  the mesh: who federates with whom (alias: fed)

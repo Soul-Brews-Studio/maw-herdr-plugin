@@ -20,7 +20,7 @@ export function readServeConfig(argv: string[]): ServeConfig {
   const allowOrigins: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const [key, ...inline] = args[i].split('=');
-    const BARE = ['--engine', '--insecure-no-token', '--access-log', '--no-access-log', '--mcp'];
+    const BARE = ['--engine', '--insecure-no-token', '--access-log', '--no-access-log', '--mcp', '--require-consent'];
     if (![...BARE, '--listen', '--token-file', '--herdr', '--data-dir', '--wake-engine', '--demo-minutes', '--allow-origin'].includes(key) || (flags.has(key) && key !== '--allow-origin')) {
       throw new Error(`serve: unknown or duplicate option ${key}`);
     }
@@ -86,6 +86,6 @@ export function readServeConfig(argv: string[]): ServeConfig {
   // logs by default; everything else opts in.
   const accessLog = flags.has('--no-access-log') ? false : flags.has('--access-log') ? true : insecure;
   const tokenFile = flags.has('--token-file') ? resolve(flags.get('--token-file')!) : undefined;
-  return { worktreeRoot: process.cwd(), hostname: match[1] || match[2], port: Number(match[3]), token, tokenFile, mcp: flags.has('--mcp'), engine, insecure, demoWrites, demoMinutes, demoExpiresAt: insecure ? Date.now() + demoMinutes * 60_000 : undefined, accessLog, allowOrigins, wakeEngine, explicitWakeEngine: flags.get('--wake-engine'), ...projectMawConfig(readMawConfig()),
+  return { worktreeRoot: process.cwd(), hostname: match[1] || match[2], port: Number(match[3]), token, tokenFile, mcp: flags.has('--mcp'), requireConsent: flags.has('--require-consent'), engine, insecure, demoWrites, demoMinutes, demoExpiresAt: insecure ? Date.now() + demoMinutes * 60_000 : undefined, accessLog, allowOrigins, wakeEngine, explicitWakeEngine: flags.get('--wake-engine'), ...projectMawConfig(readMawConfig()),
     binary: flags.get('--herdr') || 'herdr', dataDir: flags.get('--data-dir') || join(configHome, 'maw-herdr', 'serve') };
 }

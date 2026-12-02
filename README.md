@@ -439,6 +439,7 @@ Coverage vs. the legacy `maw serve`/God UI contract — not full parity:
 | Prompt delivery | `POST /api/send` → `[node:oracle]` sender tag, literal attachments, draft/blocked/changed-pane refusal, `delivered`/`queued`/`accepted` receipt |
 | Fleet wake | `POST /api/wake` with a `task` → new/reused worktree |
 | MCP | `--mcp` → `/mcp` on the same listener (see below) |
+| Consent gate | `--require-consent` → an untrusted declared peer gets `202 consent-required` and a pending request for `maw consent approve`; advisory until peer signatures land ([design](docs/serve-peer-trust.md)) |
 | Not included | full lifecycle control, inbound pairing, config mutation |
 
 `POST /api/send` receipts name what was observed, never that the agent read
@@ -447,6 +448,25 @@ empty afterwards, `queued` is the agent showing it queued. A draft already in
 the box, a blocked agent, or a pane that changed under the request is refused
 with `409` and a `hint` holding the herdr command that shows why. If the
 input box cannot be read first, nothing is typed (`503`).
+
+### Consent gate (`--require-consent`)
+
+Off by default; with it off nothing changes. With it on, a `POST /api/send`
+that declares a peer (`X-Maw-From: oracle:node`, a different node than this
+server's) is checked against the same trust file `maw trust` and `maw consent`
+use (`$MAW_STATE_DIR/trust.json`, default `~/.maw/trust.json`). A trusted peer is
+delivered as before. Otherwise nothing is typed or queued, a pending request is
+written to `consent-pending/` in the shape `maw consent` reads, and the answer is
+`202 {"ok":false,"state":"consent-required","requestId":"...","approve":"maw consent approve <id> <pin>"}`.
+The PIN is never in the response or the log; it sits in a 0600 `<id>.pin` file
+beside the request on the receiving machine. A human approves with the CLI, then the
+peer sends again. At most 20 requests wait at once (`429`), each lives 10 minutes,
+and a malformed sender is `400 invalid_sender`. Sends with no `X-Maw-From` are
+local operator sends and are not gated.
+
+The declared sender is not verified: anyone holding the operator token can claim
+any peer, so this gate is advisory until peer signatures land. Threat model,
+signed-request protocol and open questions: [docs/serve-peer-trust.md](docs/serve-peer-trust.md).
 
 ### MCP at `/mcp` (`--mcp`)
 
