@@ -587,11 +587,22 @@ exact name, path or pane id, resolved by the CLI's own destructive-verb rules, n
 substring and never `self`; unknown is `404`, ambiguous or refused is `409`, and nothing
 runs. The CLI's safety refusals apply (close with a live agent or job needs `force`);
 `force` is accepted for `close` only. The server runs the plugin's own CLI as an argument
-array (no shell), using `herdr` from `PATH` as the CLI does. The receipt is
+array (no shell). With `--herdr <path>` the CLI child uses that binary: the server links it
+as `herdr` in a private per-process directory under the data dir, puts that first on its own
+`PATH` (only with `--allow-lifecycle`), and removes it on stop. The receipt is
 `{ "ok": true, "action", "target", "result": "done" }`; a restart that outlasts 12 s
 answers `result: "running"` and its outcome lands in `/api/feed`. Every call, refused
 or not, is appended to `/api/feed` as `kind: "lifecycle"` with the action, target,
 result and the request Origin.
+
+Limits, all inside one server process: one action at a time per space (`409
+lifecycle_busy`), four running actions in total (`429 lifecycle_capacity`), and a CLI run
+is stopped after 180 s (`504 lifecycle_timeout`); a CLI that crashes or cannot start is
+`502 lifecycle_failed`. On a timeout or a server stop the CLI and the `herdr` it started
+are signalled as one process group, and the space stays busy until they are gone. A
+`restart` stopped part-way can leave the agent quit and not relaunched: the feed shows
+`lifecycle_timeout` for it, and `maw herdr wake <name>` starts it again. Two servers on
+one machine do not see each other's limits.
 
 `--access-log` prints an nginx-style line per request to stderr as it happens,
 and is on by default under `--insecure-no-token`. Tokens and tickets never reach
