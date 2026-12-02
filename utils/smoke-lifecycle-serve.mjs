@@ -286,7 +286,7 @@ else if (verb === 'agent start') {
   }
 
   // --- hardening: one action per space, a cap on children, children die with the server -------
-  const closing = `${fake} --session default workspace close`;   // this run's fake herdr only
+  const closing = `${tmp}/.*herdr --session default workspace close`;   // this run's herdr only (it runs as the shim link or the fake)
   const settle = async () => { for (let i = 0; i < 150; i++) { try { execFileSync('pgrep', ['-f', closing], { stdio: 'ignore' }); } catch { return; } await sleep(100); } };
   const running = pattern => { try { execFileSync('pgrep', ['-f', pattern], { stdio: 'ignore' }); return true; } catch { return false; } };
   const slowBody = target => ({ action: 'close', target, force: true });
