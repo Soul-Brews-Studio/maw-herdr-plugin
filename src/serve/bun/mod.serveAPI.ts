@@ -1,3 +1,4 @@
+import { serveCosts } from './mod.serveCosts.ts';
 import { serveFeedActivity } from './mod.serveFeedActivity.ts';
 import type { createDeliveryFeed } from './mod.createDeliveryFeed.ts';
 import { serveSend } from './mod.serveSend.ts';
@@ -51,7 +52,7 @@ export async function serveAPI(request: Request, path: string, config: ServeConf
     case '/api/teams':
       await backend.sessions(signal);
       return backend.teamInventory();
-    case '/api/costs': return { agents: [], total: { tokens: 0, cost: 0, sessions: 0, agents: 0 }, supported: false };
+    case '/api/costs': return serveCosts(request, signal);
     case '/api/feed': {
       if (request.method === 'POST') return serveFeedActivity(request, backend, signal);
       const limits = new URL(request.url).searchParams.getAll('limit');

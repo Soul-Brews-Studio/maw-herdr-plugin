@@ -78,6 +78,8 @@ bun-check:
     bun utils/smoke-send-watch.ts
     node utils/smoke-send-delivery.mjs
     MAW_SEND_ENTRY="$output/index.js" node utils/smoke-send-delivery.mjs
+    bun utils/smoke-costs.mjs
+    MAW_COSTS_ENTRY="$output/index.js" bun utils/smoke-costs.mjs
     node utils/smoke-mcp-serve.mjs
     MAW_MCP_ENTRY="$output/index.js" node utils/smoke-mcp-serve.mjs
     node utils/smoke-ls-states.mjs
