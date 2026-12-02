@@ -1,5 +1,6 @@
 import { serveFeedActivity } from './mod.serveFeedActivity.ts';
 import type { createDeliveryFeed } from './mod.createDeliveryFeed.ts';
+import { gateConsent } from './mod.gateConsent.ts';
 import { serveSend } from './mod.serveSend.ts';
 import type { createDeliveryDedup } from './mod.createDeliveryDedup.ts';
 import { serveWorktrees } from './mod.serveWorktrees.ts';
@@ -17,6 +18,7 @@ export async function serveAPI(request: Request, path: string, config: ServeConf
       if (!body || typeof body !== 'object' || Array.isArray(body) || Object.entries(body).some(([key, value]) => !['target', 'task', 'command'].includes(key) || (value !== null && typeof value !== 'string'))) throw new HTTPError(400, 'invalid_json');
       if (!('target' in body) || typeof body.target !== 'string' || !body.target || Buffer.byteLength(body.target) > 1024) throw new HTTPError(400, 'target_required');
       if ('task' in body && typeof body.task === 'string' && Buffer.byteLength(body.task) > 1024) throw new HTTPError(400, 'invalid_task');
+      if ('task' in body && typeof body.task === 'string') gateConsent(request, config, { target: body.target, text: body.task, what: 'wake' }, history);
       const state = await backend.wake(body.target, signal, 'task' in body && typeof body.task === 'string' ? body.task : undefined);
       return { ok: true, target: body.target, state };
     }

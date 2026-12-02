@@ -95,6 +95,8 @@ export async function runBunServe(args: string[]): Promise<number> {
         let readOnly = false;
         if (path === '/ws' || path === '/ws/pty') {
           if (request.method !== 'GET') return methodError();
+          // A terminal is raw keystrokes into a live pane: nothing to attribute to a sender, so no way to gate it.
+          if (config.requireConsent && path === '/ws/pty') return failure(403, 'consent_gate_refuses_terminal');
           if ((!config.engine && !origin) || request.url.includes('?')) return failure(400, 'websocket_request_invalid');
           const offers = (request.headers.get('Sec-WebSocket-Protocol') || '').split(',').map(value => value.trim());
           const ticketless = !!config.insecure && path === '/ws' && offers.length === 1 && offers[0] === '';
@@ -112,7 +114,7 @@ export async function runBunServe(args: string[]): Promise<number> {
           if (path === '/ws/pty' && readOnly) return failure(401, 'operator_token_required_for_writes');
           if (connections >= 32) return failure(503, 'websocket_capacity_reached');
           if (offers.includes('maw.ws.v1')) headers.set('Sec-WebSocket-Protocol', 'maw.ws.v1');
-          if (instance.upgrade(request, { headers, data: { controller: new AbortController(), path, readOnly } })) {
+          if (instance.upgrade(request, { headers, data: { controller: new AbortController(), path, readOnly, consentGate: !!config.requireConsent } })) {
             connections++;
             // A socket has no Response to carry a status, so the upgrade is
             // reported as the 101 it is; otherwise the busiest client on the
@@ -144,7 +146,7 @@ export async function runBunServe(args: string[]): Promise<number> {
               const url = new URL(route, 'http://127.0.0.1');
               for (const [key, value] of Object.entries(init?.query ?? {})) url.searchParams.set(key, value);
               const body = init?.body === undefined ? undefined : JSON.stringify(init.body);
-              const synthetic = new Request(url, body === undefined ? { method: 'GET' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+              const synthetic = new Request(url, body === undefined ? { method: 'GET' } : { method: 'POST', headers: { 'Content-Type': 'application/json', ...(request.headers.get('X-Maw-From') ? { 'X-Maw-From': request.headers.get('X-Maw-From')! } : {}) }, body });
               return serveAPI(synthetic, route, config, backend, started, signal, delivery, deliveryHistory);
             } }, headers));
         }
@@ -166,6 +168,7 @@ export async function runBunServe(args: string[]): Promise<number> {
           // A pty is a write surface: it carries keystrokes into a live pane. Demo
           // mode mints read-only tickets, but the pty session has no read-only
           // mode to honour, so the only safe read-only pty ticket is none at all.
+          if (body.path === '/ws/pty' && config.requireConsent) return failure(403, 'consent_gate_refuses_terminal');
           if (body.path === '/ws/pty' && config.insecure && !authenticated) return failure(401, 'operator_token_required_for_writes');
           const now = Date.now();
           for (const [key, ticket] of tickets) if (ticket.expires <= now) tickets.delete(key);

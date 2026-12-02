@@ -78,7 +78,7 @@ export async function serveSend(request: Request, config: ServeConfig, backend: 
     history?.append({timestamp:Math.floor(Date.now()/1000),kind:'message',direction:'inbound',state:'failed',route:'validate',target:body.target ?? '',text:body.text ?? '',from:'',to:'',oracle:'',source:'herdr',error:'empty-target'});
     throw new HTTPError(400, 'empty-target', {ok:false,error:'empty-target',state:'failed'});
   }
-  gateConsent(request, config, body.target, body.text ?? '');
+  gateConsent(request, config, { target: body.target, text: body.text ?? '', what: 'hey' }, history);
   if (body.inbox) {
     if (!backend.inbox) throw new HTTPError(501, 'send_options_not_supported');
     const claim = await claimDelivery(request, body.target, body.text ?? '', originalText ?? '', 'inbox', config, backend, delivery, signal);

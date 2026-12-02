@@ -439,7 +439,7 @@ Coverage vs. the legacy `maw serve`/God UI contract — not full parity:
 | Prompt delivery | `POST /api/send` → `[node:oracle]` sender tag, literal attachments, draft/blocked/changed-pane refusal, `delivered`/`queued`/`accepted` receipt |
 | Fleet wake | `POST /api/wake` with a `task` → new/reused worktree |
 | MCP | `--mcp` → `/mcp` on the same listener (see below) |
-| Consent gate | `--require-consent` → an untrusted declared peer gets `202 consent-required` and a pending request for `maw consent approve`; advisory until peer signatures land ([design](docs/serve-peer-trust.md)) |
+| Consent gate | `--require-consent` → every delivery must name a trusted sender node, else `202 consent-required` and a pending request for `maw consent approve`; advisory until peer signatures land ([proposal](docs/serve-peer-trust.md)) |
 | Not included | full lifecycle control, inbound pairing, config mutation |
 
 `POST /api/send` receipts name what was observed, never that the agent read
@@ -451,22 +451,50 @@ input box cannot be read first, nothing is typed (`503`).
 
 ### Consent gate (`--require-consent`)
 
-Off by default; with it off nothing changes. With it on, a `POST /api/send`
-that declares a peer (`X-Maw-From: oracle:node`, a different node than this
-server's) is checked against the same trust file `maw trust` and `maw consent`
-use (`$MAW_STATE_DIR/trust.json`, default `~/.maw/trust.json`). A trusted peer is
-delivered as before. Otherwise nothing is typed or queued, a pending request is
-written to `consent-pending/` in the shape `maw consent` reads, and the answer is
+Off by default; with it off nothing changes. With it on, every delivery must
+declare a sender, `X-Maw-From: oracle:node`, and that node must be trusted in the
+file `maw trust` and `maw consent` use (`$MAW_STATE_DIR/trust.json`, default
+`~/.maw/trust.json`). A trusted node is delivered as before. Otherwise nothing is
+typed, queued or launched, a pending request is written to `consent-pending/` in
+the shape `maw consent` reads, and the answer is
 `202 {"ok":false,"state":"consent-required","requestId":"...","approve":"maw consent approve <id> <pin>"}`.
-The PIN is never in the response or the log; it sits in a 0600 `<id>.pin` file
-beside the request on the receiving machine. A human approves with the CLI, then the
-peer sends again. At most 20 requests wait at once (`429`), each lives 10 minutes,
-and a malformed sender is `400 invalid_sender`. Sends with no `X-Maw-From` are
-local operator sends and are not gated.
 
-The declared sender is not verified: anyone holding the operator token can claim
-any peer, so this gate is advisory until peer signatures land. Threat model,
-signed-request protocol and open questions: [docs/serve-peer-trust.md](docs/serve-peer-trust.md).
+- The PIN is never in the response, the log or the feed; it sits in a 0600
+  `<id>.pin` file beside the request on the receiving machine. A human approves
+  with the CLI, then the peer sends again. The PIN file is deleted once the
+  request is approved, rejected or expired, and a decided request record goes after
+  an hour.
+- Approval is per node, not per message: it trusts every later send from that node
+  name. The approver sees the first message only: the request record carries
+  `target`, `text` (control and bidi characters replaced by spaces) and a `note`
+  saying so; `maw consent list` shows the summary `"<text>" -> <target>`.
+- A send with no `X-Maw-From` is refused (`400 sender_required`), and a sender that
+  names this server's own node gets no exemption: both would be a free bypass. A
+  local operator declares a name and trusts it once, `maw trust add <name> <node>`.
+  A malformed sender is `400 invalid_sender`.
+- Limits: 20 pending requests, one per declared node, 10 minutes each (`429`). At
+  most 10 slots go to nodes that the maw config does not name in `namedPeers`, so a
+  token holder inventing node names cannot lock out a configured peer.
+- Every held or refused attempt appears in `/api/feed` (route `consent`, no PIN).
+
+Paths checked, all behind the same gate or refused while the flag is on:
+
+| Delivery path | With `--require-consent` |
+|---|---|
+| `POST /api/send`, `inbox:true` too | gated |
+| MCP `herdr_send` (forwards the caller's `X-Maw-From`) | gated |
+| `POST /api/wake` with a `task`, and MCP `herdr_wake` with a `task` | gated |
+| `--engine` routes (`/api/herdr/send`, `/api/herdr/wake`) | gated, same code |
+| WebSocket `/ws` frames `send` and `wake` | refused: `consent_gate_refuses_socket_writes` |
+| `/ws/pty` (raw terminal keystrokes, and its ticket) | refused: `403 consent_gate_refuses_terminal` |
+| `/api/wake` without a `task`, `/api/worktrees/cleanup`, `/api/feed`, `/api/ui-state`, `/api/asks` | not gated: they carry no caller text into a pane |
+
+So the dashboard cannot send or open a terminal while the flag is on.
+
+The declared sender is not verified: it is a header whoever holds the operator
+token writes, so any token holder can claim any trusted node. This gate stops
+honest peers and mistakes, not a hostile token holder, until peer signatures land
+(a proposal, not implemented: [design](docs/serve-peer-trust.md)).
 
 ### MCP at `/mcp` (`--mcp`)
 

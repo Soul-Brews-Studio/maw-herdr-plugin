@@ -15,7 +15,7 @@ const home=realpathSync(mkdtempSync(join(tmpdir(),'herdr-consent-smoke-')));
 const repo=join(home,'receiver'),configDir=join(home,'config'),stateDir=join(home,'maw-state');
 for(const p of [repo,configDir,stateDir])mkdirSync(p);
 const stateFile=join(home,'state'),calls=join(home,'calls'),fake=join(home,'herdr');
-writeFileSync(join(configDir,'maw.config.50.json'),JSON.stringify({node:'fixture-node',oracle:'server-oracle'}));
+writeFileSync(join(configDir,'maw.config.50.json'),JSON.stringify({node:'fixture-node',oracle:'server-oracle',namedPeers:{anchor:'http://127.0.0.1:9',anchor2:'http://127.0.0.1:9'}}));
 const rule='─'.repeat(30);
 const box=(text='')=>['● earlier reply','',`${rule} ultracode ─`,`❯ ${text}`,rule,'  footer','  repo line'].join('\n');
 const pane={pane_id:'wD:p4',workspace_id:'wD',agent:'claude',label:'fixture',title:'claude',cwd:repo,focused:true,agent_status:'idle'};
@@ -51,46 +51,96 @@ const prompts=()=>log().filter(c=>c[2]==='agent'&&c[3]==='prompt'||c[2]==='pane'
 const target=Buffer.from('main').toString('base64url')+'/'+Buffer.from('wD').toString('base64url')+':4';
 const pendingJson=()=>{try{return readdirSync(pendingDir).filter(n=>n.endsWith('.json')).map(n=>({name:n,...JSON.parse(readFileSync(join(pendingDir,n),'utf8'))}));}catch(e){if(e.code==='ENOENT')return[];throw e;}};
 const mode=p=>statSync(p).mode&0o777;
+const failures=[];
+const check=async(name,fn)=>{try{await fn()}catch(e){failures.push(name+': '+String(e.message).split('\n')[0].slice(0,200))}};
+const post=async(path,body,from)=>{const r=await fetch(url+path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,...(from?{'X-Maw-From':from}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});const text=await r.text();let json;try{json=JSON.parse(text)}catch{}return {status:r.status,text,json};};
+const mcp=(name,args,from)=>fetch(url+'/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+token,...(from?{'X-Maw-From':from}:{})},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}}),signal:AbortSignal.timeout(15000)}).then(async r=>({status:r.status,text:await r.text()}));
+const ticket=(path)=>fetch(url+'/api/auth/ws-ticket',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,Origin:url},body:JSON.stringify({path}),signal:AbortSignal.timeout(15000)});
+const wsSend=async(frame)=>{const t=await (await ticket('/ws')).json();const ws=new WebSocket(url.replace('http','ws')+'/ws',{protocols:['maw.ws.v1',t.ticket],headers:{Origin:url}});
+ return await new Promise((done,fail)=>{const timer=setTimeout(()=>{ws.close();fail(Error('ws: no answer to send'))},6000);
+  ws.onopen=()=>ws.send(JSON.stringify(frame));ws.onerror=()=>{clearTimeout(timer);fail(Error('ws error'))};
+  ws.onmessage=e=>{const m=JSON.parse(String(e.data));if(m.type==='sent'||(m.type==='error'&&/consent|send_failed/.test(m.error))){clearTimeout(timer);ws.close();done(m)}};});};
+const feed=async()=>(await (await fetch(url+'/api/feed',{headers:{Authorization:'Bearer '+token}})).json()).events;
 try{
  // Flag off: the declared peer is just display text; delivered as before, nothing written.
  await start();
  let r=await send({target,text:'hello'},'neo:white');
  assert.equal(r.status,200,r.text);assert.equal(r.json.state,'delivered');assert.equal(prompts().length>0,true);assert.deepEqual(pendingJson(),[]);
+ r=await send({target,text:'no sender'});assert.equal(r.status,200,r.text);
  await stop();
 
  // Flag on.
  writeFileSync(calls,'');
- await start('--require-consent');
- // Local operator send with no peer sender is unaffected, and so is a sender from this node.
- r=await send({target,text:'local'});assert.equal(r.status,200,r.text);
- r=await send({target,text:'same node'},'neo:fixture-node');assert.equal(r.status,200,r.text);
+ await start('--require-consent','--mcp');
+ let id;
+ // 1. No sender is refused, not passed; the fix command carries this server's real URL and token file.
+ await check('no sender refused',async()=>{
+  r=await send({target,text:'local'});assert.equal(r.status,400,r.text);assert.equal(r.json.error,'sender_required');
+  assert.ok(r.json.hint.includes(url+'/api/send'),r.json.hint);assert.ok(r.json.hint.includes(tokenFile),r.json.hint);assert.ok(!r.json.hint.includes('3457')&&!r.json.hint.includes('~/'),r.json.hint);
+  assert.deepEqual(prompts(),[]);assert.deepEqual(pendingJson(),[]);});
+ // 2. Naming this server's own node is only a claim: no exemption.
+ await check('own node not exempt',async()=>{
+  r=await send({target,text:'same node'},'neo:fixture-node');assert.equal(r.status,202,r.text);assert.equal(r.json.state,'consent-required');assert.deepEqual(prompts(),[]);});
+ // Unknown peer: 202, nothing typed, pending file written with the text, target and a bidi/ESC-free display.
  writeFileSync(calls,'');
- // Unknown peer: 202, nothing typed, pending file written.
- r=await send({target,text:'let me in'},'neo:white');
+ r=await send({target,text:'let me‮ in\u001b[31m now'},'neo:white');
  assert.equal(r.status,202,r.text);assert.equal(r.json.ok,false);assert.equal(r.json.state,'consent-required');
  assert.match(r.json.requestId,/^[0-9a-f]{24}$/);assert.equal(r.json.approve,`maw consent approve ${r.json.requestId} <pin>`);
  assert.deepEqual(prompts(),[],'nothing may be typed into a pane');
- const id=r.json.requestId;
- const pend=pendingJson();assert.equal(pend.length,1);const req=pend[0];
- assert.equal(req.id,id);assert.equal(req.from,'white');assert.equal(req.to,'fixture-node');assert.equal(req.action,'hey');assert.equal(req.status,'pending');
- assert.match(req.summary,/let me in/);assert.match(req.pinHash,/^[0-9a-f]{64}$/);
+ id=r.json.requestId;
+ const req=pendingJson().find(q=>q.id===id);assert.ok(req);
+ assert.equal(req.from,'white');assert.equal(req.to,'fixture-node');assert.equal(req.action,'hey');assert.equal(req.status,'pending');
+ assert.match(req.pinHash,/^[0-9a-f]{64}$/);
  assert.ok(Date.parse(req.expiresAt)>Date.now()&&Date.parse(req.expiresAt)-Date.parse(req.createdAt)===600000);
  assert.equal(mode(join(pendingDir,req.name)),0o600);assert.equal(mode(pendingDir),0o700);
- // The PIN exists only in the 0600 sidecar; its hash matches; it is in neither the response nor the log.
  const pin=readFileSync(join(pendingDir,id+'.pin'),'utf8').trim();assert.match(pin,/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/);assert.equal(mode(join(pendingDir,id+'.pin')),0o600);
  assert.equal(createHash('sha256').update(pin).digest('hex'),req.pinHash);
  assert.ok(!r.text.includes(pin));assert.ok(!readFileSync(join(pendingDir,id+'.json'),'utf8').includes(pin));
- // The same peer asking again gets the same request, not a second one.
- r=await send({target,text:'again'},'neo:white');assert.equal(r.status,202);assert.equal(r.json.requestId,id);assert.equal(pendingJson().length,1);
- // Inbox sends are gated the same way and write no ψ/inbox.
+ // 6. The approver sees the message and target, and is told approval is per node.
+ await check('record shows text, target, per-node note',()=>{
+  assert.ok(req.text&&req.text.includes('let me')&&req.text.includes('now'),JSON.stringify(req.text));assert.equal(req.target,target);
+  assert.ok(req.summary.startsWith('"let me'),req.summary);assert.match(req.note,/whole node "white"/);assert.match(req.note,/did not verify/);});
+ // 7. Bidi and control characters never reach what a human reads.
+ await check('no bidi or control characters in record',()=>{
+  for(const v of [req.summary,req.text,req.target])assert.doesNotMatch(v,/[\p{Cc}\p{Cf}]/u,JSON.stringify(v));});
+ // The same node asking again gets the same request.
+ r=await send({target,text:'again'},'neo:white');assert.equal(r.status,202);assert.equal(r.json.requestId,id);
+ // 7. A held send leaves a feed entry (no PIN in it).
+ await check('feed entry for a held send',async()=>{
+  const ev=(await feed()).filter(e=>e.route==='consent');
+  assert.ok(ev.some(e=>e.state==='consent-required'&&e.from==='neo:white'&&e.target===target),JSON.stringify(ev).slice(0,300));
+  assert.ok(!JSON.stringify(ev).includes(pin));});
+ // Inbox sends are gated the same way.
  r=await send({target,text:'inbox try',inbox:true},'neo:white');assert.equal(r.status,202,r.text);
  // Malformed sender: 400, no request.
- for(const bad of ['white','neo:','neo:wh ite','neo:white:extra'.replace(/:extra/,':'+'x'.repeat(65)),':white'])
-  {r=await send({target,text:'x'},bad);assert.equal(r.status,400,bad+' '+r.text);assert.equal(r.json.error,'invalid_sender');}
- assert.equal(pendingJson().length,1);
+ const before=pendingJson().length;
+ for(const bad of ['white','neo:','neo:wh ite','neo:'+'x'.repeat(65),':white']){r=await send({target,text:'x'},bad);assert.equal(r.status,400,bad+' '+r.text);assert.equal(r.json.error,'invalid_sender');}
+ assert.equal(pendingJson().length,before);
+ // 3. Every other delivery path.
+ await check('MCP herdr_send gated',async()=>{
+  writeFileSync(calls,'');
+  let m=await mcp('herdr_send',{target,text:'via mcp'});assert.match(m.text,/sender_required/,m.text);
+  m=await mcp('herdr_send',{target,text:'via mcp'},'neo:mcpdude');assert.match(m.text,/consent-required/,m.text);
+  m=await mcp('herdr_send',{target,text:'via mcp',inbox:true},'neo:mcpdude');assert.match(m.text,/consent-required/,m.text);
+  assert.deepEqual(prompts(),[]);});
+ await check('/api/wake task gated',async()=>{
+  r=await post('/api/wake',{target:'anything',task:'fix-it'});assert.equal(r.status,400,r.text);assert.equal(r.json.error,'sender_required');
+  r=await post('/api/wake',{target:'anything',task:'fix-it'},'neo:wakeman');assert.equal(r.status,202,r.text);assert.equal(r.json.state,'consent-required');});
+ await check('MCP herdr_wake task gated',async()=>{
+  const m=await mcp('herdr_wake',{target:'anything',task:'fix-it'});assert.match(m.text,/sender_required/,m.text);});
+ await check('WebSocket send refused',async()=>{
+  writeFileSync(calls,'');const m=await wsSend({type:'send',target,text:'via ws'});
+  assert.equal(m.type,'error',JSON.stringify(m));assert.equal(m.error,'consent_gate_refuses_socket_writes');assert.deepEqual(prompts(),[]);});
+ await check('WebSocket wake refused',async()=>{
+  const m=await wsSend({type:'wake',target});assert.equal(m.error,'consent_gate_refuses_socket_writes',JSON.stringify(m));});
+ await check('pty refused',async()=>{
+  const t=await ticket('/ws/pty');assert.equal(t.status,403,await t.text());
+  const w=await fetch(url+'/ws/pty',{headers:{Origin:url,Upgrade:'websocket',Connection:'Upgrade','Sec-WebSocket-Key':'AAAAAAAAAAAAAAAAAAAAAA==','Sec-WebSocket-Version':'13'}});assert.equal(w.status,403);});
  // A trust entry in the maw trust / maw consent file format lets the peer through (object form).
  writeFileSync(trustFile,JSON.stringify({version:1,trust:{'white→fixture-node:hey':{from:'white',to:'fixture-node',action:'hey',approvedAt:new Date().toISOString(),approvedBy:'human',requestId:id}},pairs:[]}),{mode:0o600});
  r=await send({target,text:'now trusted'},'neo:white');assert.equal(r.status,200,r.text);assert.equal(r.json.state,'delivered');assert.equal(prompts().length>0,true);
+ // A trusted node still cannot send with no sender.
+ await check('trusted world still needs a sender',async()=>{r=await send({target,text:'no sender, trusted world'});assert.equal(r.status,400);});
  // A pair entry works too, in either order, and a different peer is still held.
  writeFileSync(trustFile,JSON.stringify([{sender:'fixture-node',target:'black',addedAt:new Date().toISOString()}]),{mode:0o600});
  r=await send({target,text:'by pair'},'trin:black');assert.equal(r.status,200,r.text);
@@ -100,23 +150,39 @@ try{
  r=await send({target,text:'corrupt trust'},'trin:black');assert.equal(r.status,202,r.text);assert.deepEqual(prompts(),[]);
  rmSync(trustFile);
 
- // Cap: 20 live requests, the 21st peer is refused 429 and nothing is written.
+ // 5. After approve or reject (the core plugin rewrites status and never deletes) the PIN file goes.
  for(const f of readdirSync(pendingDir))rmSync(join(pendingDir,f));
- for(let i=0;i<20;i++){r=await send({target,text:'fill'},'p:peer'+i);assert.equal(r.status,202,r.text);}
- r=await send({target,text:'over'},'p:peer-extra');assert.equal(r.status,429,r.text);assert.equal(r.json.error,'consent_capacity_reached');assert.equal(r.json.hint,'maw consent list');
- assert.equal(pendingJson().length,20);
- // The same peer is still answered with its existing request at the cap.
+ await check('PIN file swept after approve and reject',async()=>{
+  const ids=[];for(const n of ['ok1','no1','wait1']){const q=await send({target,text:'t'},'p:'+n);assert.equal(q.status,202,q.text);ids.push([n,q.json.requestId]);}
+  const set=(i,status)=>{const f=join(pendingDir,i+'.json');writeFileSync(f,JSON.stringify({...JSON.parse(readFileSync(f,'utf8')),status}),{mode:0o600});};
+  set(ids[0][1],'approved');set(ids[1][1],'rejected');
+  const q=await send({target,text:'t'},'p:other');assert.equal(q.status,202,q.text);
+  const names=readdirSync(pendingDir);
+  assert.ok(!names.includes(ids[0][1]+'.pin'),'PIN of approved request still on disk');assert.ok(!names.includes(ids[1][1]+'.pin'),'PIN of rejected request still on disk');
+  assert.ok(names.includes(ids[2][1]+'.pin'),'PIN of a request still waiting must stay');
+  assert.ok(names.includes(ids[0][1]+'.json'),'decided record stays for maw consent list');
+  // The decided record goes after an hour.
+  const old=new Date(Date.now()-2*3600e3);utimesSync(join(pendingDir,ids[0][1]+'.json'),old,old);
+  await send({target,text:'t'},'p:other2');assert.ok(!readdirSync(pendingDir).includes(ids[0][1]+'.json'),'decided record not swept after an hour');});
+
+ // 4. One token holder inventing names cannot starve a configured peer: 10 slots for unnamed nodes.
+ for(const f of readdirSync(pendingDir))rmSync(join(pendingDir,f));
+ let unnamedOk=0;for(let i=0;i<10;i++){r=await send({target,text:'fill'},'p:peer'+i);if(r.status===202)unnamedOk++;}
+ r=await send({target,text:'over'},'p:peer-extra');
+ await check('unnamed nodes capped below the global cap',()=>{assert.equal(unnamedOk,10);assert.equal(r.status,429,r.text);assert.equal(r.json.error,'consent_capacity_reached');assert.equal(r.json.hint,'maw consent list');});
+ await check('configured peer still gets a slot at the unnamed cap',async()=>{
+  const a=await send({target,text:'hi'},'ann:anchor');assert.equal(a.status,202,a.text);const b=await send({target,text:'hi'},'ann:anchor2');assert.equal(b.status,202,b.text);});
+ // The same node is still answered with its existing request at the cap.
  r=await send({target,text:'fill'},'p:peer3');assert.equal(r.status,202);
  // Expiry: an expired request stops counting and is swept, with its sidecar.
  const old=pendingJson().find(q=>q.from==='peer0');
- writeFileSync(join(pendingDir,old.name),JSON.stringify({...old,name:undefined,expiresAt:new Date(Date.now()-1000).toISOString()}),{mode:0o600});
+ const {name:_n,...oldBody}=old;writeFileSync(join(pendingDir,old.name),JSON.stringify({...oldBody,expiresAt:new Date(Date.now()-1000).toISOString()}),{mode:0o600});
  r=await send({target,text:'after expiry'},'p:peer-extra');assert.equal(r.status,202,r.text);
  assert.equal(pendingJson().some(q=>q.id===old.id),false);assert.equal(readdirSync(pendingDir).includes(old.id+'.pin'),false);
- assert.equal(pendingJson().length,20);
- // Same-peer retry after its request expired makes a fresh one.
  // The server log never held a PIN or the token.
  for(const f of readdirSync(pendingDir).filter(n=>n.endsWith('.pin'))){assert.ok(!logText.includes(readFileSync(join(pendingDir,f),'utf8').trim()),'PIN in server log');}
  assert.ok(!logText.includes(token));
  await stop();
- console.log('PASS consent: flag off unchanged, untrusted peer held with 202 and nothing typed, pending shape and modes, no PIN in response or log, trust file honored, malformed sender 400, cap and expiry');
+ if(failures.length){console.error('FAILED CHECKS:\n - '+failures.join('\n - '));process.exitCode=1;throw Error(failures.length+' consent checks failed');}
+ console.log('PASS consent: flag off unchanged; flag on refuses no sender, no own-node exemption, gates send/inbox/MCP/wake task, refuses socket writes and pty, record shows text and target, display cleaned, feed entry, PIN swept after decision, unnamed cap leaves room for configured peers');
 }finally{await stop();rmSync(home,{recursive:true,force:true});}
