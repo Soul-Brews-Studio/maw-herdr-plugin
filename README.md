@@ -453,8 +453,8 @@ input box cannot be read first, nothing is typed (`503`).
 
 Off by default; with it off nothing changes. With it on, every delivery must
 declare a sender, `X-Maw-From: oracle:node`, and that node must be trusted in the
-file `maw trust` and `maw consent` use (`$MAW_STATE_DIR/trust.json`, default
-`~/.maw/trust.json`). A trusted node is delivered as before. Otherwise nothing is
+file `maw trust` and `maw consent` use (`trust.json` in `$MAW_HOME`, else
+`$MAW_STATE_DIR`, else `~/.maw`). A trusted node is delivered as before. Otherwise nothing is
 typed, queued or launched, a pending request is written to `consent-pending/` in
 the shape `maw consent` reads, and the answer is
 `202 {"ok":false,"state":"consent-required","requestId":"...","approve":"maw consent approve <id> <pin>"}`.
@@ -468,17 +468,19 @@ the shape `maw consent` reads, and the answer is
   stale after 10 s. A node that was rejected is not remembered: it can ask again at
   once and gets a new request and PIN.
 - Approval is per node, not per message: it trusts every later send from that node
-  name. The approver sees the first message only: the request record carries
+  name. It covers sends and wakes alike: a held wake and a held send are separate
+  requests, but approving either trusts the node for both. The approver sees the first message only: the request record carries
   `target`, `text` (control and bidi characters replaced by spaces) and a `note`
-  saying so; `maw consent list` shows the summary `"<text>" -> <target>`.
+  saying so; `maw consent list` shows the summary `"<text>" -> <target>`, or `wake task "<task>" -> <target>`.
 - A send with no `X-Maw-From` is refused (`400 sender_required`), and a sender that
   names this server's own node gets no exemption: both would be a free bypass. A
   local operator declares a name and trusts it once, `maw trust add <name> <node>` with a name that is not the node itself (the refusal message prints a ready command).
   A malformed sender is `400 invalid_sender`.
-- Limits: 20 pending requests, one per declared node, 10 minutes each (`429`). At
+- Limits: 20 pending requests, one per declared node and kind (send or wake), 10 minutes each (`429`). At
   most 10 slots go to nodes that the config does not name (`namedPeers` in the maw config, else the peers in `peers.json`, the list `/api/config` reports), so a
   token holder inventing node names cannot lock out a configured peer.
-- Every held or refused attempt appears in `/api/feed` (route `consent`, no PIN).
+- Every held or refused HTTP or MCP attempt appears in `/api/feed` (route `consent`,
+  no PIN). The refused WebSocket frames and the refused terminal leave no entry.
 
 Paths checked, all behind the same gate or refused while the flag is on:
 

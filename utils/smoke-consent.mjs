@@ -64,10 +64,15 @@ const wsSend=async(frame)=>{const t=await (await ticket('/ws')).json();const ws=
 const feed=async()=>(await (await fetch(url+'/api/feed',{headers:{Authorization:'Bearer '+token}})).json()).events;
 try{
  // Flag off: the declared peer is just display text; delivered as before, nothing written.
- await start();
+ await start('--mcp');
  let r=await send({target,text:'hello'},'neo:white');
  assert.equal(r.status,200,r.text);assert.equal(r.json.state,'delivered');assert.equal(prompts().length>0,true);assert.deepEqual(pendingJson(),[]);
  r=await send({target,text:'no sender'});assert.equal(r.status,200,r.text);
+ await check('flag off: MCP herdr_send keeps the old tag and ignores X-Maw-From',async()=>{
+  writeFileSync(calls,'');
+  let m=await mcp('herdr_send',{target,text:'m2'},'neo:white');assert.match(m.text,/delivered/,m.text.slice(0,300));
+  assert.equal(log().filter(c=>c[2]==='agent'&&c[3]==='prompt').at(-1)[5],'[fixture-node:server-oracle] m2');
+  m=await mcp('herdr_send',{target,text:'m3'},'neo:'+'x'.repeat(1100));assert.match(m.text,/delivered/,m.text.slice(0,300));});
  const rawFeed=async()=>await (await fetch(url+'/api/feed',{headers:{Authorization:'Bearer '+token}})).text();
  await check('feed stays well-formed with a lone surrogate (ordinary delivery path)',async()=>{
   r=await send({target,text:'ab\ud800cd'},'neo:white');assert.equal(r.status,200,r.text);const raw=await rawFeed();assert.doesNotMatch(raw,/\\ud[89a-f][0-9a-f]{2}/i,raw.slice(0,300));});
@@ -182,6 +187,24 @@ try{
   await send({target,text:'t'},'p:sweeper1');assert.ok(readdirSync(pendingDir).includes('f'.repeat(24)+'.pin'),'fresh orphan PIN swept');
   const old=new Date(Date.now()-60e3);utimesSync(fresh,old,old);
   await send({target,text:'t'},'p:sweeper2');assert.ok(!readdirSync(pendingDir).includes('f'.repeat(24)+'.pin'),'old orphan PIN kept');});
+ await check('held wake shows wake and its task, says "wake again", is its own request',async()=>{
+  for(const f of readdirSync(pendingDir))rmSync(join(pendingDir,f));
+  const w=await post('/api/wake',{target:'anything',task:'fix-it'},'neo:wk');assert.equal(w.status,202,w.text);assert.match(w.json.detail,/then wake again/);
+  const rec=pendingJson().find(p=>p.id===w.json.requestId);assert.ok(rec.summary.startsWith('wake task "fix-it"'),rec.summary);assert.equal(rec.kind,'wake');
+  const s=await send({target,text:'a send'},'neo:wk');assert.equal(s.status,202,s.text);assert.notEqual(s.json.requestId,w.json.requestId,'a pending wake absorbed a send');assert.match(s.json.detail,/then send again/);
+  const w2=await post('/api/wake',{target:'anything',task:'fix-it'},'neo:wk');assert.equal(w2.json.requestId,w.json.requestId);
+  assert.match(rec.note,/send and wake alike/);});
+ await check('a pending request with no PIN is replaced, and swept once old',async()=>{
+  for(const f of readdirSync(pendingDir))rmSync(join(pendingDir,f));
+  const a=await send({target,text:'t'},'neo:nopin');assert.equal(a.status,202);
+  rmSync(join(pendingDir,a.json.requestId+'.pin'));
+  const b=await send({target,text:'t'},'neo:nopin');assert.equal(b.status,202,b.text);assert.notEqual(b.json.requestId,a.json.requestId,'same id returned for a request that cannot be approved');
+  assert.ok(readdirSync(pendingDir).includes(b.json.requestId+'.pin'));assert.ok(!readdirSync(pendingDir).includes(a.json.requestId+'.json'));
+  const c=await send({target,text:'t'},'neo:nopin2');rmSync(join(pendingDir,c.json.requestId+'.pin'));const old=new Date(Date.now()-60e3);utimesSync(join(pendingDir,c.json.requestId+'.json'),old,old);
+  await send({target,text:'t'},'neo:sweeper3');assert.ok(!readdirSync(pendingDir).includes(c.json.requestId+'.json'),'pin-less pending request kept');});
+ await check('hint URL comes from the listen address, not the Host header',async()=>{
+  const q=await fetch(url+'/api/send',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,Host:'localhost:9'},body:JSON.stringify({target,text:'x'})});
+  const j=await q.json();assert.ok(j.hint&&j.hint.includes(url+'/api/send')&&!j.hint.includes('localhost:9'),JSON.stringify(j).slice(0,300));});
 
  // 4. One token holder inventing names cannot starve a configured peer: 10 slots for unnamed nodes.
  for(const f of readdirSync(pendingDir))rmSync(join(pendingDir,f));

@@ -47,8 +47,8 @@ export function gateConsent(request: Request, config: ServeConfig, call: { targe
       const rpc = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: call.what === 'wake' ? 'herdr_wake' : 'herdr_send', arguments: args } };
       return `${trust} && curl -sS -X POST ${shellQuote(`http://${host}:${config.port}/mcp`)}${auth} ${head} -H 'Accept: application/json, text/event-stream' --data ${shellQuote(JSON.stringify(rpc))}`;
     }
-    const url = new URL(request.url);
-    return `${trust} && curl -sS -X POST ${shellQuote(url.origin + url.pathname)}${auth} ${head} --data ${shellQuote(JSON.stringify(args))}`;
+    const host = config.hostname.includes(':') ? `[${config.hostname}]` : config.hostname;   // the listen address, never the caller's Host header
+    return `${trust} && curl -sS -X POST ${shellQuote(`http://${host}:${config.port}${new URL(request.url).pathname}`)}${auth} ${head} --data ${shellQuote(JSON.stringify(args))}`;
   };
   const colon = raw.indexOf(':');
   if (!raw) {
@@ -76,5 +76,5 @@ export function gateConsent(request: Request, config: ServeConfig, call: { targe
   note('consent-required', 'consent-required');
   throw new HTTPError(202, 'consent-required', { ok: false, state: 'consent-required', requestId: made.id,
     approve: `maw consent approve ${made.id} <pin>`,
-    detail: `${node} is not trusted by ${config.node}; nothing was delivered. A human on ${config.node} reads the PIN there and approves; then send again.` });
+    detail: `${node} is not trusted by ${config.node}; nothing was delivered. A human on ${config.node} reads the PIN there and approves; then ${call.what === 'wake' ? 'wake' : 'send'} again.` });
 }

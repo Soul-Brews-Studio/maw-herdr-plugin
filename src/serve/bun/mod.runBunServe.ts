@@ -147,7 +147,7 @@ export async function runBunServe(args: string[]): Promise<number> {
               const url = new URL(route, 'http://127.0.0.1');
               for (const [key, value] of Object.entries(init?.query ?? {})) url.searchParams.set(key, value);
               const body = init?.body === undefined ? undefined : JSON.stringify(init.body);
-              const synthetic = new Request(url, body === undefined ? { method: 'GET' } : { method: 'POST', headers: { 'Content-Type': 'application/json', ...(request.headers.get('X-Maw-From') ? { 'X-Maw-From': request.headers.get('X-Maw-From')! } : {}) }, body }); viaMcp.add(synthetic);
+              const synthetic = new Request(url, body === undefined ? { method: 'GET' } : { method: 'POST', headers: { 'Content-Type': 'application/json', ...(config.requireConsent && request.headers.get('X-Maw-From') ? { 'X-Maw-From': request.headers.get('X-Maw-From')! } : {}) }, body }); viaMcp.add(synthetic);
               return serveAPI(synthetic, route, config, backend, started, signal, delivery, deliveryHistory);
             } }, headers));
         }

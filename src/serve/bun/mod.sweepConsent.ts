@@ -7,7 +7,7 @@ const TEMP_KEEP_MS = 10 * 60 * 1000;
 /** A PIN file with no request file beside it is only called an orphan after this long (another server may be mid-write). */
 const ORPHAN_PIN_MS = 10 * 1000;
 
-export interface LiveRequest { id: string; from: string; to: string; action: string }
+export interface LiveRequest { id: string; from: string; to: string; action: string; kind: string; hasPin: boolean }
 
 const gone = (path: string) => { try { unlinkSync(path); } catch { /* already gone */ } };
 
@@ -20,6 +20,8 @@ const gone = (path: string) => { try { unlinkSync(path); } catch { /* already go
  * - a pending request past `expiresAt` is deleted with its PIN file;
  * - an approved, rejected or otherwise decided request loses its PIN file and
  *   its record after an hour (long enough for `maw consent list`);
+ * - a pending request file with no PIN file (a crash between the two writes) is
+ *   deleted once it is ten seconds old: it could never be approved;
  * - a PIN file with no request file is deleted once it is ten seconds old, so a
  *   second server sharing the directory cannot sweep a PIN that is still being
  *   written;
@@ -31,6 +33,7 @@ export function sweepConsent(dir: string, now = Date.now()): LiveRequest[] {
   const keepPins = new Set<string>(), dropPins = new Set<string>();
   let names: string[];
   try { names = readdirSync(dir); } catch { return live; }
+  const pins = new Set(names.filter(n => n.endsWith('.pin')));
   for (const name of names) {
     const path = join(dir, name);
     try {
@@ -42,8 +45,9 @@ export function sweepConsent(dir: string, now = Date.now()): LiveRequest[] {
       if (r.status === 'pending') {
         const until = typeof r.expiresAt === 'string' ? Date.parse(r.expiresAt) : NaN;
         if (!(Number.isFinite(until) && now <= until)) { gone(path); dropPins.add(stem); continue; }
+        if (!pins.has(stem + '.pin') && now - statSync(path).mtimeMs > ORPHAN_PIN_MS) { gone(path); continue; }
         keepPins.add(stem);
-        live.push({ id: r.id, from: String(r.from), to: String(r.to), action: String(r.action) });
+        live.push({ id: r.id, from: String(r.from), to: String(r.to), action: String(r.action), kind: String(r.kind ?? 'hey'), hasPin: pins.has(stem + '.pin') });
       } else {
         dropPins.add(stem);
         if (now - statSync(path).mtimeMs > DECIDED_KEEP_MS) gone(path);

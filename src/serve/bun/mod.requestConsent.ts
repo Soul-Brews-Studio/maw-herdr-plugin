@@ -17,7 +17,8 @@ const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
  * (sha256 of the upper-case PIN), createdAt, expiresAt, status "pending", plus
  * `target`, `text` and `note` so the approver sees what was asked. The plain PIN goes ONLY to a
  * 0600 sidecar `<id>.pin` on this machine; it is not returned, logged or put in
- * the request file. The same declared node asking again while its request is
+ * the request file. The same declared node asking again for the same kind (send
+ * or wake) while its request is
  * alive gets that request back (one live request per node). Returns undefined
  * when no slot is free: MAX_PENDING live requests exist, or `from` is not in
  * `named` (the config's peer names) and MAX_UNNAMED live requests already belong to nodes not named there, so
@@ -29,8 +30,11 @@ export function requestConsent(from: string, to: string, what: string, target: s
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const now = Date.now();
   const live = sweepConsent(dir, now);
-  const same = live.find(r => r.from === from && r.to === to && r.action === 'hey');
-  if (same) return { id: same.id, created: false };
+  // One live request per node and kind (a held wake is not absorbed by a pending send). One whose PIN file is
+  // missing can never be approved, so it is discarded and a new one made.
+  const same = live.find(r => r.from === from && r.to === to && r.action === 'hey' && r.kind === what);
+  if (same?.hasPin) return { id: same.id, created: false };
+  if (same) { try { unlinkSync(join(dir, `${same.id}.json`)); } catch { /* gone */ } live.splice(live.indexOf(same), 1); }
   if (live.length >= MAX_PENDING) return undefined;
   if (!named.includes(from) && live.filter(r => !named.includes(r.from)).length >= MAX_UNNAMED) return undefined;
   const id = randomBytes(12).toString('hex');
@@ -44,12 +48,13 @@ export function requestConsent(from: string, to: string, what: string, target: s
   const shown = cleanDisplay(text, 500);
   // The request file first, then the PIN: a server sharing this directory never sees a PIN with no request.
   write(`${id}.json`, `${JSON.stringify({ id, from, to, action: 'hey',
-    summary: `"${cleanDisplay(text, 120)}" -> ${cleanDisplay(target, 60)}`,
+    summary: what === 'wake' ? `wake task "${cleanDisplay(text, 100)}" -> ${cleanDisplay(target, 60)}` : `"${cleanDisplay(text, 120)}" -> ${cleanDisplay(target, 60)}`,
     target: cleanDisplay(target, 200), text: shown, kind: what,
-    note: `Approving trusts the whole node "${from}" for every later send, not just this message. The node name is a claim the sender wrote; this server did not verify it.`,
+    note: `Approving trusts the whole node "${from}" for every later send and wake alike, not just this message. The node name is a claim the sender wrote; this server did not verify it.`,
     pinHash: createHash('sha256').update(pin).digest('hex'),
     createdAt: new Date(now).toISOString(), expiresAt: new Date(now + TTL_MS).toISOString(), status: 'pending' }, null, 2)}\n`);
-  write(`${id}.pin`, `${pin}\n`);
+  try { write(`${id}.pin`, `${pin}\n`); }
+  catch (error) { try { unlinkSync(join(dir, `${id}.json`)); } catch { /* gone */ } throw error; }   // a request with no PIN can never be approved
   try { chmodSync(dir, 0o700); } catch { /* not ours to tighten */ }
   return { id, created: true };
 }
