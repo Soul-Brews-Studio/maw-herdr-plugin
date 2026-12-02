@@ -15,7 +15,12 @@ const tmp = mkdtempSync(join(tmpdir(), 'maw-machine-target-'));
 const log = join(tmp, 'argv.jsonl');
 writeFileSync(log, '');
 let checks = 0;
-const ok = (cond, msg) => { assert.ok(cond, msg); checks++; };
+// SMOKE_KEEP_GOING=1 lists every failing check instead of stopping at the first (used to prove new checks fail on old code).
+const failures = [];
+const ok = (cond, msg) => {
+  if (process.env.SMOKE_KEEP_GOING) { if (!cond) failures.push(String(msg).split('\n')[0].slice(0, 160)); checks++; return; }
+  assert.ok(cond, msg); checks++;
+};
 
 const ESC = '\x1b';
 const agents = {
@@ -26,6 +31,16 @@ const agents = {
     { pane_id: 'w3:p1', terminal_title_stripped: 'by-cwd', workspace_id: 'w3', cwd: '/srv/code/sage-oracle', agent_status: 'idle' },
   ],
   'boxb-teamy': [{ pane_id: 'w1:p1', terminal_title_stripped: 'twin', workspace_id: 'w1', cwd: '/srv/code/twin-b', agent_status: 'idle' }],
+  'boxd': [
+    { pane_id: 'w6:p1\u202e', terminal_title_stripped: 'ctl', cwd: '/x/ctl', agent_status: 'idle' },
+    { pane_id: '--session', terminal_title_stripped: 'optpane', cwd: '/x/optpane', agent_status: 'idle' },
+    { pane_id: '', terminal_title_stripped: 'emptypane', cwd: '/x/emptypane', agent_status: 'idle' },
+    { pane_id: 'w6:p2', terminal_title_stripped: 'fine', cwd: '/x/fine', agent_status: 'idle' },
+  ],
+  'boxe-a': [{ pane_id: 'w1:p1', terminal_title_stripped: 'neo', cwd: '/x/neo', agent_status: 'idle' }],
+  'boxe-b': [{ pane_id: 'w1:p1', terminal_title_stripped: 'neo', cwd: '/x/neo', agent_status: 'idle' }],
+  'boxg': [null, 5, 'str', [], { pane_id: 'w1:p1', terminal_title_stripped: 'tough', cwd: 42, agent_status: 7 }],
+  'boxh': Array.from({ length: 60 }, (_, i) => ({ pane_id: 'w1:p' + i, terminal_title_stripped: 'many' + i, cwd: '/x/m' + i, agent_status: 'idle' })),
   'boxc': [{ pane_id: 'w9:p9', terminal_title_stripped: 'solo', workspace_id: 'w9', cwd: '/x/solo', agent_status: 'working' }],
 };
 const localSnap = { workspaces: [{ workspace_id: 'wL', label: 'localws' }], tabs: [], agents: [], panes: [{ pane_id: 'wL:p1', workspace_id: 'wL', agent: 'claude', agent_status: 'idle' }] };
@@ -42,10 +57,16 @@ const agents = ${JSON.stringify(agents)};
 const snap = ${JSON.stringify(localSnap)};
 const j = o => console.log(JSON.stringify(o));
 if (argv.join(' ') === 'machine list') {
-  console.log('id1\\tboxb-teamx\\tuser@host-x\\tdefault\\tenabled\\nid2\\tboxb-teamy\\tuser@host-y\\tdefault\\tenabled\\nid3\\tboxc\\tuser@host-c\\tdefault\\tenabled\\nid4\\toff-box\\tuser@host-o\\tdefault\\tdisabled');
+  console.log('id1\\tboxb-teamx\\tuser@host-x\\tdefault\\tenabled\\nid2\\tboxb-teamy\\tuser@host-y\\tdefault\\tenabled\\nid3\\tboxc\\tuser@host-c\\tdefault\\tenabled\\nid4\\t-evil\\tu@h\\tdefault\\tenabled\\nid5\\tboxc\\tu@h\\tdefault\\tenabled\\nid6\\tboxd\\tu@h\\tdefault\\tenabled\\nid7\\tboxe-a\\tu@h\\tdefault\\tenabled\\nid8\\tboxe-b\\tu@h\\tdefault\\tenabled\\nid9\\tboxf\\tu@h\\tdefault\\tenabled\\nid10\\tboxg\\tu@h\\tdefault\\tenabled\\nid11\\tboxh\\tu@h\\tdefault\\tenabled\\nid12\\tboxb-teamy\\tu@h\\tdefault\\tenabled\\nid4\\toff-box\\tuser@host-o\\tdefault\\tdisabled');
 } else if (argv[0] === '--machine') {
   const m = argv[1], verb = argv.slice(2, 4).join(' ');
-  if (process.env.FAKE_HANG === m) setInterval(() => {}, 1000);
+  if (process.env.FAKE_HANG === m) {
+    if (process.env.FAKE_CHILD) { const { spawn } = await import('node:child_process'); const c = spawn('sleep', ['60'], { stdio: 'ignore' }); appendFileSync(process.env.FAKE_CHILD, c.pid + '\\n'); }
+    setInterval(() => {}, 1000);
+  }
+  else if (m === 'boxf' && verb === 'agent list') j({ result: { agents: { not: 'an array' } } });
+  else if (process.env.FAKE_NULL === m && verb === 'agent list') j(null);
+  else if (process.env.FAKE_HANG_AFTER_LIST === m && verb !== 'agent list') setInterval(() => {}, 1000);
   else if (verb === 'agent list') j({ result: { agents: agents[m] ?? [] } });
   else if (verb === 'agent prompt') j({ result: {} });
   else if (verb === 'agent read') process.stdout.write('line one\\n' + ${JSON.stringify(`${ESC}[2Jhello${ESC}]52;c;AAAA\x07 ‮world\tT\n\x07`)} + '\\n');
@@ -105,11 +126,100 @@ ok(r.code === 0 && !calls().some(c => c[0] === '--machine'), `local pane resolve
 r = maw(['peek', 'localws', '--dry']);
 ok(r.code === 0 && !calls().some(c => c[0] === '--machine' || (c[0] === 'machine')), 'local name never asks machine list');
 
-// message arrives as one unchanged argv element
-for (const msg of ['hello "world" it\'s $(touch /tmp/x) `id` ; &&  two  spaces', '-rf --dangerous', '--', '$HOME *']) {
+// message arrives as one unchanged argv element: no `--` (herdr agent prompt has no terminator; real
+// herdr reads `prompt p1 -- hello` as "unknown option: hello"). Dash-leading text herdr accepts is sent as is.
+for (const msg of ['hello "world" it\'s $(touch /tmp/x) `id` ; &&  two  spaces', '-rf --dangerous', '--', '-x y', '--wait', '--until', '--timeout', '--json', '--session x', '$HOME *']) {
   r = maw(['hey', 'boxc:solo', msg]);
   const s = sent()[0];
-  ok(r.code === 0 && s && s[s.length - 1] === msg && s.length === (msg.startsWith('-') ? 7 : 6) && s.slice(0, 5).join(' ') === `--machine boxc agent prompt w9:p9`.split(' ').concat(msg.startsWith('-') ? ['--'] : []).slice(0, 5).join(' '), `argv for ${JSON.stringify(msg)}: ${JSON.stringify(s)} ${r.all}`);
+  ok(r.code === 0 && s && JSON.stringify(s) === JSON.stringify(['--machine', 'boxc', 'agent', 'prompt', 'w9:p9', msg]), `[1] no -- terminator, text unchanged for ${JSON.stringify(msg)}: ${JSON.stringify(s)} ${r.all}`);
+}
+// messages herdr itself would consume as a global option (probed) are refused by maw, exit 2, nothing run
+for (const msg of ['--remote', '--session=x', '--remote=x']) {
+  r = maw(['hey', 'boxc:solo', msg]);
+  ok(r.code === 2 && calls().every(c => c[0] !== '--machine') && r.err.split('\n')[0].includes(JSON.stringify(msg)) && r.err.trim().split('\n').length <= 2, `[1] refused ${msg}: code ${r.code} ${JSON.stringify(r.all)} ${JSON.stringify(calls())}`);
+}
+
+// [2][3] pane ids and labels are validated where the list is parsed; shown == sent
+r = maw(['hey', 'boxd:fine', 'hi']);
+ok(r.code === 0 && sent()[0][4] === 'w6:p2', `[2] valid pane next to invalid ones: ${r.all}`);
+for (const t of ['ctl', 'optpane', 'emptypane']) {
+  r = maw(['hey', `boxd:${t}`, 'hi']);
+  ok(r.code !== 0 && sent().length === 0 && /3 agents with an invalid pane id ignored/.test(r.all), `[2] invalid pane never sent (${t}): ${r.all}`);
+}
+r = maw(['hey', 'boxd:--session', 'hi']);
+ok(r.code !== 0 && sent().length === 0, '[2] --session as a pane id is not a target');
+r = maw(['hey', '-evil:x', 'hi']);
+ok(!calls().some(c => c[0] === '--machine' && c[1].startsWith('-')), `[2] label -evil never reaches --machine: ${JSON.stringify(calls())}`);
+r = maw(['hey', 'boxd:fine', 'hi', '--dry']);
+const shownPane = (r.out.match(/agent prompt (\S+)/) || [])[1];
+ok(r.code === 0 && /1 agents? with an invalid pane id ignored|3 agents with an invalid pane id ignored/.test(r.all), `[2][4] dry mentions ignored agents: ${r.all}`);
+r = maw(['hey', 'boxd:fine', 'hi']);
+ok(shownPane === sent()[0][4], `[3] displayed pane equals sent pane: ${shownPane} vs ${JSON.stringify(sent()[0])}`);
+r = maw(['peek', 'boxd:ctl']);
+ok(r.code !== 0 && sent().length === 0, '[3] hostile pane id is never read');
+
+// [4] dry would-run line: JSON-quoted message, every element printed from the validated argv
+r = maw(['hey', 'boxc:solo', 'a "q" \u202eb\x07', '--dry']);
+ok(r.code === 0 && r.out.includes('would run: herdr --machine boxc agent prompt w9:p9 "a \\"q\\" b"') && !/[\u202e\x07]/.test(r.out), `[4] dry line quoting: ${JSON.stringify(r.out)}`);
+
+// [5] prefix + a failed sibling: refuse, name it, offer the exact label; exact label unaffected
+r = maw(['hey', 'boxe:neo', 'hi'], { FAKE_HANG: 'boxe-b', MAW_HERDR_MACHINE_TIMEOUT_MS: '600' });
+ok(r.code === 1 && sent().length === 0 && r.err.includes('boxe-b') && r.err.includes('maw herdr hey boxe-a:neo'), `[5] prefix refuses with a failed sibling: ${r.all}`);
+r = maw(['peek', 'boxe:neo'], { FAKE_HANG: 'boxe-b', MAW_HERDR_MACHINE_TIMEOUT_MS: '600' });
+ok(r.code === 1 && sent().length === 0 && r.err.includes('maw herdr peek boxe-a:neo'), `[5] prefix peek refuses too: ${r.all}`);
+r = maw(['hey', 'boxe-a:neo', 'hi'], { FAKE_HANG: 'boxe-b', MAW_HERDR_MACHINE_TIMEOUT_MS: '600' });
+ok(r.code === 0 && sent().length === 1 && sent()[0][1] === 'boxe-a', `[5] exact label still works: ${r.all}`);
+
+// [6] the by-hand hint is the full command; the message is never echoed
+{
+  const hang = (arr) => maw(arr, { FAKE_HANG_AFTER_LIST: 'boxc', MAW_HERDR_MACHINE_TIMEOUT_MS: '600' });
+  r = hang(['hey', 'boxc:solo', 'secret words']);
+  ok(r.code !== 0 && r.err.includes('try it by hand: herdr --machine boxc agent prompt w9:p9 "<message>"') && !r.err.includes('secret'), `[6] prompt hint: ${r.all}`);
+  r = hang(['peek', 'boxc:solo']);
+  ok(r.code !== 0 && r.err.includes('try it by hand: herdr --machine boxc agent read w9:p9 --source visible --lines 40 --format text'), `[6] read hint: ${r.all}`);
+}
+
+// [7] malformed lists: one clear line, no internal error text, odd field types tolerated
+r = maw(['hey', 'boxf:x', 'hi']);
+ok(r.code !== 0 && r.err.includes('machine boxf: unexpected agent list') && !/is not a function|is not an object|undefined|null/.test(r.err), `[7] non-array agents: ${r.all}`);
+r = maw(['hey', 'boxc:solo', 'hi'], { FAKE_NULL: 'boxc' });
+ok(r.code !== 0 && r.err.includes('machine boxc: unexpected agent list') && !/is not a function|is not an object|null/.test(r.err), `[7] null answer: ${r.all}`);
+r = maw(['hey', 'boxg:tough', 'hi']);
+ok(r.code === 0 && sent()[0][4] === 'w1:p1', `[7] junk entries dropped, numeric cwd/status coerced: ${r.all}`);
+
+// [8] clean(): the module itself
+{
+  const { clean } = await import(join(root, 'src/cli/mod.machineTarget.mjs'));
+  const cases = [
+    ['a\u00adb', 'ab'], ['a\u2028b\u2029c', 'abc'], ['a\u{e0041}\u{e007f}b', 'ab'], ['a\ufe0fb\ufe00', 'ab'],
+    ['a\x9dtitle;pwned\x9cb', 'ab'], ['a\x9dpwned\x07b', 'ab'], ['a\x9dpwned\x1b\\b', 'ab'],
+    ['a\x90dcs\x9cb', 'ab'], ['a\x9fapc\x9cb', 'ab'], ['a\x9epm\x9cb', 'ab'],
+    ['a\x1b]0;t\x07b', 'ab'], ['a\x1bPdcs\x1b\\b', 'ab'], ['a\x1b_apc\x1b\\b', 'ab'],
+  ];
+  for (const [i, o] of cases) ok(clean(i) === o, `[8] clean ${JSON.stringify(i)} -> ${JSON.stringify(clean(i))}, want ${JSON.stringify(o)}`);
+  ok(clean('keep\x1b]0;unterminated\nnext line', true) === 'keep\nnext line', `[8] unterminated ESC OSC stops at end of line: ${JSON.stringify(clean('keep\x1b]0;unterminated\nnext line', true))}`);
+  ok(clean('keep\x9dunterminated\nnext line', true) === 'keep\nnext line', `[8] unterminated C1 OSC stops at end of line: ${JSON.stringify(clean('keep\x9dunterminated\nnext line', true))}`);
+  ok(clean('k\x1bPunterminated\nnext', true) === 'k\nnext', '[8] unterminated DCS stops at end of line');
+  ok(clean('a\x9b31mb') === 'ab', '[8] C1 CSI parameters go with it');
+}
+
+// [9] duplicate labels are asked once; long listings are capped at 50 rows
+r = maw(['hey', 'boxc:solo', 'hi']);
+r = maw(['hey', 'boxb:twin-b', 'hi']);
+ok(r.code === 0 && sent().length === 1 && calls().filter(c => c[1] === 'boxb-teamy' && c[3] === 'list').length === 1, `[9] duplicate label asked once, no doubled hits: ${r.all} ${JSON.stringify(calls())}`);
+r = maw(['hey', 'boxh:nobody', 'hi']);
+ok(r.code !== 0 && r.err.split('\n').filter(l => /^  boxh:w1:p\d+ /.test(l)).length === 50 && r.err.includes('… 10 more'), `[9] cap at 50 rows: ${r.err}`);
+
+// process group: a child the killed herdr spawned (ssh in real life) must not survive the timeout
+{
+  const pidFile = join(tmp, 'children');
+  writeFileSync(pidFile, '');
+  r = maw(['peek', 'boxc:solo'], { FAKE_HANG: 'boxc', FAKE_CHILD: pidFile, MAW_HERDR_MACHINE_TIMEOUT_MS: '800' });
+  await new Promise(res => setTimeout(res, 500));
+  const pids = readFileSync(pidFile, 'utf8').split('\n').filter(Boolean).map(Number);
+  const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  ok(pids.length >= 1 && pids.every(p => !alive(p)), `[pgroup] child of a timed-out herdr is gone: ${pids} alive=${pids.map(alive)}`);
+  for (const p of pids) try { process.kill(p, 'SIGKILL'); } catch {}
 }
 
 // hostile title is printed clean
@@ -136,4 +246,5 @@ const t0 = Date.now();
 r = maw(['peek', 'boxc:solo'], { FAKE_HANG: 'boxc', MAW_HERDR_MACHINE_TIMEOUT_MS: '600' });
 ok(r.code !== 0 && /did not answer within/.test(r.err) && Date.now() - t0 < 20_000, `timeout: ${r.all}`);
 
+if (failures.length) { console.log(failures.map(f => 'FAIL ' + f).join('\n')); console.log(`${failures.length} failing of ${checks}`); process.exit(1); }
 console.log(`PASS smoke-machine-target (${checks} checks)`);

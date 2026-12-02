@@ -311,7 +311,12 @@ maw herdr hey boxb-teamx:neo "…" --dry           # shows the machine, pane and
 (`herdr --machine <label> agent list|prompt|read`), so there is no listener, no token and nothing new for `serve`.
 Local always wins: the target is resolved locally first, and only a miss whose part before the first `:` is a machine
 goes remote. A prefix matching several machines must find the agent on exactly one, else the candidates are listed as
-`<label>:<pane> <title>`. On the machine the target matches a pane id, a title, the title with `-oracle` added or
+`<label>:<pane> <title>` (at most 50 rows). A prefix is only trusted when every machine it matches answered: if one timed
+out or answered garbage, nothing is sent or read (exit 1) and the error names it and the exact label to use, e.g.
+`maw herdr hey boxb-teamx:neo "…"`. The message is passed as one argument with no `--`: text starting with a dash
+(`-x`, `--wait`) is sent as is, except `--session`, `--remote` and their `=` forms, which herdr itself would consume as
+global options, so they are refused with exit 2. Pane ids and machine labels that are not `[A-Za-z0-9_][A-Za-z0-9_.:-]*`
+(max 64 characters) are never used; those agents are skipped and counted in the error. On the machine the target matches a pane id, a title, the title with `-oracle` added or
 removed, then the folder name of the cwd. Everything that comes back is untrusted: capped at 4 MiB, 15 s per call, and
 escape sequences, control and bidi/zero-width characters are removed before printing.
 

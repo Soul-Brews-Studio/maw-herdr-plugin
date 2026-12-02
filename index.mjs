@@ -27,7 +27,7 @@ import { cmdBreak } from './src/cli/mod.cmdBreak.mjs';
 import { cmdLayout } from './src/cli/mod.cmdLayout.mjs';
 import { cmdWhoami } from './src/cli/mod.cmdWhoami.mjs';
 import { cmdTree } from './src/cli/mod.cmdTree.mjs';
-import { clean, herdrMachine, promptArgv, readArgv, resolveMachineTarget, short } from './src/cli/mod.machineTarget.mjs';
+import { clean, herdrMachine, promptArgv, promptRefusal, readArgv, resolveMachineTarget, short } from './src/cli/mod.machineTarget.mjs';
 import { cmdRestore } from './src/cli/mod.cmdRestore.mjs';
 import { cmdWork } from './src/cli/mod.cmdWork.mjs';
 import { cmdWt } from './src/cli/mod.cmdWt.mjs';
@@ -1104,12 +1104,13 @@ async function cmdHey(args) {
   let hit;
   try { hit = resolveAgent(pool, target, verb, { message }); } catch (err) {
     // Local always wins; only a clean miss may mean "a machine herdr knows".
-    const remote = err instanceof TargetError && (err.code === 'not-found' || err.code === 'empty') ? await resolveMachineTarget(target) : null;
+    const remote = err instanceof TargetError && (err.code === 'not-found' || err.code === 'empty') ? await resolveMachineTarget(target, { verb: 'hey', precheck: () => { const why = promptRefusal(message); if (why) throw new UsageError(why); } }) : null;
     if (!remote) throw err;
     const tag = `${C.cyan}${clean(remote.machine)}${C.off} ${C.dim}${clean(remote.agent.pane_id)} · ${clean(remote.agent.terminal_title_stripped)} · ${clean(remote.agent.agent_status)}${C.off}`;
     console.log(`  ${tag}`);
     if (dryRun) {
       console.log(`  ${C.dim}would run:${C.off} herdr --machine ${remote.machine} agent prompt ${remote.agent.pane_id} ${JSON.stringify(short(message))}`);
+      if (remote.ignored) console.log(`  ${C.dim}${remote.ignored} agents with an invalid pane id ignored${C.off}`);
       console.log(`  ${C.dim}matched by ${remote.how} · nothing was sent${C.off}`);
       return;
     }
@@ -1170,14 +1171,15 @@ async function cmdPeek(args) {
 
   let hit;
   try { hit = resolveAgent(pool, target, verb); } catch (err) {
-    const remote = err instanceof TargetError && (err.code === 'not-found' || err.code === 'empty') ? await resolveMachineTarget(target) : null;
+    const remote = err instanceof TargetError && (err.code === 'not-found' || err.code === 'empty') ? await resolveMachineTarget(target, { verb: 'peek' }) : null;
     if (!remote) throw err;
     const pane = remote.agent.pane_id;
     const meta = { machine: clean(remote.machine), pane: clean(pane), title: clean(remote.agent.terminal_title_stripped), status: clean(remote.agent.agent_status) };
     if (dry) {
       if (json) return void console.log(JSON.stringify({ command: 'peek', dry: true, ...meta, how: remote.how }));
       console.log(`  ${C.cyan}${meta.machine}${C.off} ${C.dim}${meta.pane} · ${meta.title} · ${meta.status}${C.off}`);
-      console.log(`  ${C.dim}would run:${C.off} herdr --machine ${remote.machine} ${readArgv(pane, lines).join(' ')}`);
+      console.log(`  ${C.dim}would run:${C.off} herdr --machine ${remote.machine} ${readArgv(pane, lines).map(a => clean(a)).join(' ')}`);
+      if (remote.ignored) console.log(`  ${C.dim}${remote.ignored} agents with an invalid pane id ignored${C.off}`);
       console.log(`  ${C.dim}matched by ${remote.how} · nothing was read${C.off}`);
       return;
     }
