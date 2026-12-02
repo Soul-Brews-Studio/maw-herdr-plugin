@@ -6,7 +6,7 @@
 // Run: bun utils/smoke-lifecycle-serve.mjs    (MAW_LIFECYCLE_SERVE_ENTRY=<bundle> for the bundle)
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -286,12 +286,13 @@ else if (verb === 'agent start') {
   }
 
   // --- hardening: one action per space, a cap on children, children die with the server -------
-  const settle = async () => { for (let i = 0; i < 150; i++) { try { execFileSync('pgrep', ['-f', 'workspace close'], { stdio: 'ignore' }); } catch { return; } await sleep(100); } };
+  const closing = `${fake} --session default workspace close`;   // this run's fake herdr only
+  const settle = async () => { for (let i = 0; i < 150; i++) { try { execFileSync('pgrep', ['-f', closing], { stdio: 'ignore' }); } catch { return; } await sleep(100); } };
   const running = pattern => { try { execFileSync('pgrep', ['-f', pattern], { stdio: 'ignore' }); return true; } catch { return false; } };
   const slowBody = target => ({ action: 'close', target, force: true });
   writeFileSync(slowFile, '3000');
   {
-    const b = await launch(['--allow-lifecycle'], { MAW_TEST_LIFECYCLE_RESPONSE_MS: '400', MAW_TEST_LIFECYCLE_CHILD_MS: '60000' });
+    const b = await launch(['--allow-lifecycle'], { MAW_TEST: '1', MAW_TEST_LIFECYCLE_RESPONSE_MS: '400', MAW_TEST_LIFECYCLE_CHILD_MS: '60000' });
     const B = body => post(b.url, '/api/lifecycle', body);
     const racer = `${rid('racer')}:p1`;
     const first = await json(await B(slowBody(racer)));
@@ -312,12 +313,13 @@ else if (verb === 'agent start') {
     await new Promise(done => b.child.once('exit', done));
     await sleep(700);
     ok(!running(`close ${racer} --session default --force`), 'the CLI child was killed when the server shut down');
+    ok(!running(closing), 'the herdr processes the CLI started died with the server');
     await settle();
   }
 
   // --- hardening: the 'running' path's late result, timeouts and crashes -----------------------
   {
-    const c = await launch(['--allow-lifecycle'], { MAW_TEST_LIFECYCLE_RESPONSE_MS: '300', MAW_TEST_LIFECYCLE_CHILD_MS: '1500' });
+    const c = await launch(['--allow-lifecycle'], { MAW_TEST: '1', MAW_TEST_LIFECYCLE_RESPONSE_MS: '300', MAW_TEST_LIFECYCLE_CHILD_MS: '1500' });
     const lag = `${rid('lagger')}:p1`;
     const r = await json(await post(c.url, '/api/lifecycle', slowBody(lag)));
     eq([r.status, r.body.result], [200, 'running']);
@@ -332,12 +334,14 @@ else if (verb === 'agent start') {
   }
   {
     writeFileSync(slowFile, '3000');
-    const t = await launch(['--allow-lifecycle'], { MAW_TEST_LIFECYCLE_RESPONSE_MS: '6000', MAW_TEST_LIFECYCLE_CHILD_MS: '800' });
+    const t = await launch(['--allow-lifecycle'], { MAW_TEST: '1', MAW_TEST_LIFECYCLE_RESPONSE_MS: '6000', MAW_TEST_LIFECYCLE_CHILD_MS: '800' });
     const T = body => post(t.url, '/api/lifecycle', body);
     const started = Date.now();
     const slow = await json(await T(slowBody(`${rid('stopper')}:p1`)));
     eq([slow.status, slow.body.error], [504, 'lifecycle_timeout'], `a CLI past its limit is a 504: ${JSON.stringify(slow.body)}`);
     ok(Date.now() - started < 4000, 'the 504 came at the child limit, not at the response budget');
+    ok(!running(closing), 'the herdr the CLI started was stopped with it, and the lock was released only after');
+    ok(state().workspaces.some(w => w.workspace_id === rid('stopper')), 'the timed-out close never completed');
     await settle();
     writeFileSync(slowFile, 'die');
     const crash = await json(await T(slowBody(`${rid('aux5')}:p1`)));
@@ -351,6 +355,95 @@ else if (verb === 'agent start') {
     t.child.kill('SIGTERM');
     await new Promise(done => t.child.once('exit', done));
     ok(Date.now() - stopped < 3000, `the server exited promptly after a fast action (${Date.now() - stopped} ms)`);
+  }
+
+  // --- round 2: odd characters and long targets never reach the feed -----------------------
+  for (const target of ['a‮b', 'a⁦b', 'a b', 'a​b', '﻿a', 'a\ud800b', '\udc00']) {
+    const r = await json(await L(`{"action":"kill","target":${JSON.stringify(target).replace(/[\ud800-\udfff]/g, c => '\\u' + c.charCodeAt(0).toString(16))}}`));
+    eq([r.status, r.body.error], [400, 'invalid_target'], `target ${JSON.stringify(target)} (bidi, separator, zero-width or lone surrogate) is refused`);
+  }
+  {
+    const long = 'x'.repeat(1000);
+    eq((await json(await L({ action: 'kill', target: long }))).status, 404, 'a long unknown target is refused by the resolver');
+    const feedLong = (await (await fetch(url + '/api/feed', { headers: { Authorization: `Bearer ${token}` } })).json()).events.filter(e => e.route === 'lifecycle');
+    ok(feedLong.every(e => [...e.target].length <= 120 && [...e.text].length <= 140), 'the feed records at most about 120 characters of a target');
+    ok(feedLong.some(e => e.target.startsWith('xxxx')), 'the long target was recorded, shortened');
+  }
+
+  // --- round 2: limits, spawn failure, the herdr shim (direct, no server) --------------------------
+  const src = f => join(root, 'src', 'serve', 'bun', f);
+  const tryImport = async f => { try { return await import(src(f)); } catch { return null; } };
+  {
+    const { lifecycleLimits } = await tryImport('mod.lifecycleLimits.ts');
+    const saved = { ...process.env };
+    try {
+      delete process.env.MAW_TEST; process.env.MAW_TEST_LIFECYCLE_RESPONSE_MS = '1'; process.env.MAW_TEST_LIFECYCLE_CHILD_MS = '5';
+      eq([lifecycleLimits().responseMs, lifecycleLimits().childMs], [12_000, 180_000], 'the overrides are ignored without MAW_TEST=1');
+      process.env.MAW_TEST = '1'; process.env.MAW_TEST_LIFECYCLE_RESPONSE_MS = '5000'; process.env.MAW_TEST_LIFECYCLE_CHILD_MS = '7000';
+      eq([lifecycleLimits().responseMs, lifecycleLimits().childMs], [5000, 7000], 'the overrides apply with MAW_TEST=1');
+      for (const bad of ['4000000000', '2147483648', '0', '-5', '1.5', 'abc']) {
+        process.env.MAW_TEST_LIFECYCLE_RESPONSE_MS = bad;
+        eq(lifecycleLimits().responseMs, 12_000, `override ${bad} falls back to the default`);
+      }
+      process.env.MAW_TEST_LIFECYCLE_RESPONSE_MS = '2147483647';
+      eq(lifecycleLimits().responseMs, 2147483647, 'the largest legal timer value is accepted');
+    } finally { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
+  }
+  {
+    const mod = await tryImport('mod.runLifecycleCLI.ts');
+    const r = await mod.runLifecycleCLI(['kill', 'a\0b'], 5000).catch(e => ({ rejected: String(e) }));
+    ok(r.spawnFailed === true && r.code === null, `a spawn that throws resolves as a spawn failure: ${JSON.stringify(r)}`);
+  }
+  {
+    const shimMod = await tryImport('mod.installHerdrShim.ts'), removeMod = await tryImport('mod.removeHerdrShim.ts');
+    ok(shimMod && removeMod, 'installHerdrShim and removeHerdrShim exist');
+    const { installHerdrShim } = shimMod, removeHerdrShim = removeMod?.removeHerdrShim ?? (() => {});
+    const { lstatSync, readlinkSync, readdirSync, symlinkSync, mkdirSync: mk, writeFileSync: wf, chmodSync: cm } = await import('node:fs');
+    const sd = join(tmp, 'shimdata'); mk(sd);
+    const bins = ['one', 'two'].map(n => { const p = join(tmp, `herdr-${n}`); wf(p, '#!/bin/sh\n'); cm(p, 0o755); return p; });
+    const savedPath = process.env.PATH, savedCwd = process.cwd();
+    try {
+      // two servers on one data dir: separate private directories, neither overwrites the other
+      const a = installHerdrShim(bins[0], sd), b = installHerdrShim(bins[1], sd);
+      ok(a !== b && readlinkSync(join(a, 'herdr')) === bins[0] && readlinkSync(join(b, 'herdr')) === bins[1], 'two shims on one data dir do not overwrite each other');
+      eq((lstatSync(a).mode & 0o077), 0, 'the shim directory is private (0700)');
+      removeHerdrShim(a);
+      eq(readdirSync(sd).filter(n => n.startsWith('lifecycle-bin-')).length, 1, 'removeHerdrShim removes only its own directory');
+      removeHerdrShim(b);
+      eq(readdirSync(sd), [], 'nothing is left behind');
+      // a stale directory of a dead process is swept; a live one and an odd one are not
+      const stale = join(sd, 'lifecycle-bin-2147483000-abcdef'), live = join(sd, `lifecycle-bin-${process.pid}-abcdef`), odd = join(sd, 'lifecycle-bin-2147483001-abcdef');
+      for (const d of [stale, live, odd]) { mk(d); symlinkSync(bins[0], join(d, 'herdr')); }
+      wf(join(odd, 'note'), 'x');
+      const c = installHerdrShim(bins[0], sd);
+      eq([lstatSync(stale, { throwIfNoEntry: false }) === undefined, lstatSync(live, { throwIfNoEntry: false }) !== undefined, lstatSync(odd, { throwIfNoEntry: false }) !== undefined], [true, true, true], 'stale shim dirs of dead pids are swept, live and odd ones are left');
+      removeHerdrShim(c);
+      // a directory is not a binary
+      let msg = ''; try { installHerdrShim(join(tmp, 'agents'), sd); } catch (e) { msg = e.message; }
+      ok(msg.includes('not an executable file'), '--herdr naming a directory is refused');
+      eq(msg.split('\n').pop().trim().startsWith('maw herdr serve --herdr "$(command -v herdr)"'), true, 'the startup error ends with a copy-pasteable command');
+      // a relative PATH entry plus a bare name gives an absolute link
+      process.chdir(tmp); mk(join(tmp, 'relbin'), { recursive: true }); wf(join(tmp, 'relbin', 'herdr-rel'), '#!/bin/sh\n'); cm(join(tmp, 'relbin', 'herdr-rel'), 0o755);
+      process.env.PATH = 'relbin';
+      const d = installHerdrShim('herdr-rel', sd);
+      process.chdir(savedCwd);
+      ok(readlinkSync(join(d, 'herdr')).startsWith('/'), `the link target is absolute: ${readlinkSync(join(d, 'herdr'))}`);
+      removeHerdrShim(d);
+    } finally { process.chdir(savedCwd); process.env.PATH = savedPath; }
+  }
+
+  // --- round 2: a real server has a private shim dir that goes away with it ------------------------------
+  {
+    const listShims = () => readdirSync(join(tmp, 'data')).filter(n => n.startsWith('lifecycle-bin-'));
+    const before = listShims().length;
+    const s1 = await launch(['--allow-lifecycle']), s2 = await launch(['--allow-lifecycle']);
+    eq(listShims().length - before, 2, 'each server has its own shim directory under the shared data dir');
+    s1.child.kill('SIGTERM'); await new Promise(done => s1.child.once('exit', done));
+    eq(listShims().length - before, 1, 'a stopped server removed its shim directory, the other kept its own');
+    const r = await json(await post(s2.url, '/api/lifecycle', { action: 'kill', target: 'no-such-agent-here' }));
+    eq(r.status, 404, 'the surviving server still resolves through its shim');
+    s2.child.kill('SIGTERM'); await new Promise(done => s2.child.once('exit', done));
+    eq(listShims().length, before, 'no shim directory is left after both servers stop');
   }
 
   child.kill('SIGTERM');

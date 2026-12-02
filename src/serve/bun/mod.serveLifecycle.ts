@@ -17,6 +17,13 @@ const RULES: Record<Verb, Record<string, boolean>> = {
   close: { exact: true },
 };
 
+/** Control, markup, quote, backslash, bidi, line-separator and zero-width characters: never in a target or a feed row. */
+const UNSAFE = /[\x00-\x1f\x7f-\x9f<>&"'`\\\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/;
+const UNSAFE_ALL = new RegExp(UNSAFE.source, 'g');
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+/** A target as the feed records it: at most 120 characters. */
+const feedTarget = (value: string) => { const chars = [...value]; return chars.length > 120 ? chars.slice(0, 119).join('') + '…' : value; };
+
 function refuse(status: number, code: string, action: string, target: string, detail: string): HTTPError {
   return new HTTPError(status, code, { ok: false, error: code, action, target, detail: detail.slice(0, 1000), state: 'failed' });
 }
@@ -48,14 +55,15 @@ export async function serveLifecycle(request: Request, config: ServeConfig, sign
   const known = (VERBS as readonly string[]).includes(rawAction) || rawAction === 'sleep' || rawAction === 'stop';
   // A destructive verb takes an exact name, a pane id or an absolute path: never self, a flag, a
   // cwd-relative path, padding, control characters or anything a feed renderer could mistake for markup.
-  const targetOk = rawTarget.trim() === rawTarget && !/[\x00-\x1f\x7f-\x9f<>&"'`\\]/.test(rawTarget) && !rawTarget.startsWith('-')
+  const targetOk = rawTarget.trim() === rawTarget && !UNSAFE.test(rawTarget) && !LONE_SURROGATE.test(rawTarget) && !rawTarget.startsWith('-')
     && rawTarget.toLowerCase() !== 'self' && !/^(\.\.?|~)(\/|$)/.test(rawTarget);
   const action = known ? rawAction : '(refused action)';
   const target = targetOk ? rawTarget : '(refused target)';
+  const shown = feedTarget(target);
   const origin = request.headers.get('origin') || 'none';
-  const text = `${action} ${target}${force ? ' --force' : ''}`;
+  const text = `${action} ${shown}${force ? ' --force' : ''}`;
   const record = (state: string, error?: string) => history?.append({ timestamp: Math.floor(Date.now() / 1000), kind: 'lifecycle', direction: 'inbound', state, route: 'lifecycle',
-    from: `origin:${origin}`, to: '', target, text, oracle: '', source: 'herdr', ...(error === undefined ? {} : { error }) });
+    from: `origin:${origin}`, to: '', target: shown, text, oracle: '', source: 'herdr', ...(error === undefined ? {} : { error }) });
   const reject = (status: number, code: string, detail: string) => { record('failed', code); return refuse(status, code, action, target, detail); };
 
   if (rawAction === 'sleep' || rawAction === 'stop') {
@@ -88,14 +96,13 @@ export async function serveLifecycle(request: Request, config: ServeConfig, sign
 
   const argv = [verb, pane, '--session', session, ...(force ? ['--force'] : [])];
   const run = runLifecycleCLI(argv, limits.childMs).then(result => {
-    lifecycleBusy.delete(lock);
     const message = (result.code !== 0 ? result.err || result.out : result.out).trim();
     // A crash (stack trace), a signal or a spawn failure is the server's problem, not a refusal by the CLI.
     const crashed = result.code !== 0 && (result.spawnFailed || result.code === null || /^\s+at .+:\d+/m.test(result.err));
     const failure = result.timedOut ? { status: 504, code: 'lifecycle_timeout' } : crashed ? { status: 502, code: 'lifecycle_failed' } : result.code !== 0 ? { status: 409, code: 'lifecycle_refused' } : null;
-    record(failure ? 'failed' : 'done', failure ? `${failure.code}: ${message.split('\n')[0].slice(0, 400).replace(/[<>&"'`\\\x00-\x1f\x7f-\x9f]/g, ' ')}` : undefined);
+    record(failure ? 'failed' : 'done', failure ? `${failure.code}: ${message.split('\n')[0].slice(0, 400).replace(UNSAFE_ALL, ' ')}` : undefined);
     return { failure, message };
-  });
+  }).finally(() => { lifecycleBusy.delete(lock); });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const first = await Promise.race([run, new Promise<null>(wait => { timer = setTimeout(() => wait(null), limits.responseMs); })]).finally(() => clearTimeout(timer));
   if (first === null) { record('running'); return { ok: true, action, target, result: 'running', detail: 'still running; the outcome is appended to /api/feed when it ends' }; }

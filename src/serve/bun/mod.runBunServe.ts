@@ -13,7 +13,8 @@ import { readJSON } from './mod.readJSON.ts';
 import { serveAPI } from './mod.serveAPI.ts';
 import { serveMCP } from './mod.serveMCP.ts';
 import { installHerdrShim } from './mod.installHerdrShim.ts';
-import { lifecycleChildren } from './mod.lifecycleState.ts';
+import { removeHerdrShim } from './mod.removeHerdrShim.ts';
+import { stopLifecycleChildren } from './mod.stopLifecycleChildren.ts';
 import { createPtySession } from './mod.createPtySession.ts';
 import { createSocketSession, type SocketData } from './mod.createSocketSession.ts';
 
@@ -23,7 +24,7 @@ export async function runBunServe(args: string[]): Promise<number> {
   const tokenConfigured = config.token.length > 0;
   config.token = '';
   // The lifecycle route runs the plugin CLI, which finds herdr on PATH: make that the same --herdr binary as every other route.
-  if (config.allowLifecycle) installHerdrShim(config.binary, config.dataDir);
+  const shimDir = config.allowLifecycle ? installHerdrShim(config.binary, config.dataDir) : undefined;
   const backend = createHerdrBackend(config.binary, config.wakeEngine, config.explicitWakeEngine);
   const shutdown = new AbortController();
   const started = Date.now();
@@ -227,7 +228,7 @@ export async function runBunServe(args: string[]): Promise<number> {
     const stop = async () => {
       if (shutdown.signal.aborted) return;
       shutdown.abort(); tickets.clear();
-      for (const child of lifecycleChildren) child.kill('SIGTERM');
+      stopLifecycleChildren();
       for (const socket of sockets) { socket.data.session?.close(); socket.close(1001, 'server shutting down'); }
       let force: ReturnType<typeof setTimeout> | undefined;
       const forced = new Promise<void>(done => {
@@ -237,7 +238,7 @@ export async function runBunServe(args: string[]): Promise<number> {
         }, 1000);
       });
       try { await Promise.all([Promise.race([server.stop(), forced]), backend.close?.()]); }
-      finally { clearTimeout(force); for (const signal of signals) process.off(signal, stop); resolve(0); }
+      finally { clearTimeout(force); removeHerdrShim(shimDir); for (const signal of signals) process.off(signal, stop); resolve(0); }
     };
     const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
     for (const signal of signals) process.on(signal, stop);
