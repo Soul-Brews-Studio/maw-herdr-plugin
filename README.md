@@ -64,6 +64,8 @@ maw herdr audit                 # report only: gone, orphan, idle, behind, merge
 maw herdr clean [--go|--pick]   # remove gone + merged worktrees (plan unless --go/--pick)
 maw herdr sync [--go|--pick]    # make herdr and git agree (plan unless --go/--pick)
 maw herdr federation            # draw the cross-machine mesh (alias: fed)
+maw herdr hey box2:neo "hi"      # a peer's agent, through peers.json and the fleet token (see below)
+maw herdr peek box2:neo         # read that agent's pane the same way
 ```
 
 `--help` or `-h` after any verb prints the usage instead of failing as an
@@ -411,6 +413,34 @@ remote RPC, so this is the only verb that can see past the local host.
 | `→` / `←` | one-directional hold |
 | `··` | heard from, never joined |
 | `⇠⇢` | **stale** — last successful pull, may no longer be true |
+
+### Hey and peek across machines
+
+`maw herdr hey <node>:<agent> <message...>` and `maw herdr peek <node>:<agent>` go to another
+machine when the left side is a peer alias or a peer's `node` in `peers.json` (any case) and is not
+this machine's own node. The request is signed with the fleet token and sent to that peer's own
+`maw herdr serve`. Anything else resolves locally, exactly as before.
+
+```bash
+export MAW_FEDERATION_TOKEN=...      # or "federationToken" in the maw config; 16+ characters, the same on every machine
+maw herdr hey box2:neo "review the PR"   # sent to box2:neo (delivered)
+maw herdr hey box2:neo "hi" --dry        # method, URL, sender and body; sends nothing
+maw herdr peek box2:neo --lines 20
+```
+
+A failure is one line, `not sent: <reason>` (`not read:` for peek), and one line with a command that helps.
+Requests time out after 10 s and never follow redirects. The sender is `oracle:node` from `MAW_SENDER`
+(`node:oracle`) or the maw config. The server end needs the peer URL to reach it with a loopback `Host`
+header (the server refuses other hosts), so a peer URL normally points at a proxy that rewrites it.
+
+**The fleet token is a shared secret.** Every machine that holds it can send to every other machine
+that holds it, and it does not say which machine sent a request: the sender name is a claim, not an
+identity. On the receiving side the signature is an alternative to the operator Bearer token on three
+routes only: `POST /api/send`, `GET /api/sessions` and `GET /api/capture`. It is never accepted for
+pty, ws, wake, cleanup, MCP, config or any other route, and never on a request that carries an
+`Origin` header. Rules, mirrored from legacy maw: token of 16+ characters, timestamp within 300 s,
+HMAC-SHA256 hex over `METHOD:path[?query]:timestamp` (v1, v3) or with `:sha256(body)` appended (v2),
+constant-time comparison. With no fleet token configured, nothing changes.
 
 ## `maw herdr serve` — the dashboard
 

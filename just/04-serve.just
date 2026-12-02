@@ -67,6 +67,8 @@ bun-check:
     MAW_STATE_ENTRY="$output/index.js" node utils/smoke-state-serve.mjs
     MAW_INBOX_ENTRY="$output/index.js" node utils/smoke-inbox-serve.mjs
     MAW_FEDERATION_ENTRY="$output/index.js" node utils/smoke-federation-serve.mjs
+    bun utils/smoke-federation-hey.mjs
+    MAW_FEDHEY_ENTRY="$output/index.js" bun utils/smoke-federation-hey.mjs
     bun utils/smoke-terminal-serve.mjs
     MAW_TERMINAL_ENTRY="$output/index.js" bun utils/smoke-terminal-serve.mjs
     bun utils/smoke-extension-origin-serve.mjs

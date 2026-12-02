@@ -30,6 +30,7 @@ import { cmdTree } from './src/cli/mod.cmdTree.mjs';
 import { cmdRestore } from './src/cli/mod.cmdRestore.mjs';
 import { cmdWork } from './src/cli/mod.cmdWork.mjs';
 import { cmdWt } from './src/cli/mod.cmdWt.mjs';
+import { federatedHey, federatedPeek, findPeer } from './src/cli/mod.federatedPeer.mjs';
 import { cmdHandover } from './src/cli/mod.cmdHandover.mjs';
 
 const execFileP = promisify(execFile);
@@ -74,6 +75,7 @@ const HELP = `maw herdr <ls|list|a|attach|wake|work|wt|handover|hey|peek|read|re
                                        /incubate <org>/<repo> --wt <slug>, then close the old space only
                                        when it is clean AND its agent idle; otherwise leave it, say why.
   hey <target> <message> [--dry]       submit a prompt to an agent (herdr's 'maw hey')
+                                       <node>:<agent> for a peer in peers.json: a signed send to that machine
   peek <target> [--lines N] [--json] [--dry]
                                        read what an agent's pane is showing
   resolve [<target>] [--json]          what a target resolves to, and how; never acts
@@ -1071,6 +1073,14 @@ async function cmdHey(args) {
   // Same resolver peek uses, so the two can never disagree about what a colon
   // means. Routing is the node's job: a direct peer gets an authenticated
   // /api/fed/hey, a node behind a hub goes through that hub's /api/fed/relay.
+  // A peer in peers.json (alias or node, not this machine): a signed send to that peer's own server.
+  const peerHit = args[0]?.includes(':') ? findPeer(args[0]) : null;
+  if (peerHit) {
+    args.shift();
+    const msg = args.join(' ').trim();
+    if (!msg) throw new UsageError(`hey needs a message: maw herdr hey ${peerHit.label}:${peerHit.agent} "<message>"`);
+    return federatedHey(peerHit, msg, { dry: dryRun });
+  }
   const fleetHit = await resolveFleetTarget(args[0]);
   if (fleetHit) {
     args.shift();
@@ -1122,6 +1132,12 @@ async function cmdPeek(args) {
     lines = Number(rest[at + 1]);
     if (!Number.isInteger(lines) || lines < 1) throw new UsageError('--lines needs a positive integer');
     rest.splice(at, 2);
+  }
+  const peerHit = rest[0]?.includes(':') ? findPeer(rest[0]) : null;
+  if (peerHit) {
+    rest.shift();
+    if (rest.length) throw new UsageError(`unknown argument: ${rest[0]}`);
+    return federatedPeek(peerHit, lines, { dry });
   }
   const fleetHit = await resolveFleetTarget(rest[0]);
   if (fleetHit) {
