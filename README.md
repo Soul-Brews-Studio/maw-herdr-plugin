@@ -448,16 +448,35 @@ the box, a blocked agent, or a pane that changed under the request is refused
 with `409` and a `hint` holding the herdr command that shows why. If the
 input box cannot be read first, nothing is typed (`503`).
 
-`GET /api/costs` (operator token, read-only) reports token totals per agent from
-the local Claude Code session files in `$CLAUDE_CONFIG_DIR/projects`, else
-`~/.claude/projects` (`*/*.jsonl`). It returns
-`{ schemaVersion: 1, generatedAt, agents: [{ name, sessions, turns, inputTokens,
-outputTokens, cacheReadTokens, cacheWriteTokens, lastActive }], skipped: { tooLarge,
-unreadable, overCap } }`; `name` is the project directory name, and `?days=N`
-(1 to 365) limits it to turns in the last N days. These are token counts only:
-there are no prices and no cost estimates. It reads usage numbers and timestamps
-and nothing else, never follows symlinks, skips files over 50 MB (counted in
-`tooLarge`) and reads at most the 5000 newest files (the rest in `overCap`).
+`GET /api/costs` (read-only) needs the operator token in every standalone mode,
+including `--insecure-no-token` and `--rw`; when no token is configured it is
+refused with `401 operator_token_required` (the demo's open reads and write window
+do not apply to it). It reports token totals per agent from the local Claude Code
+session files in `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`
+(`*/*.jsonl`). It returns `{ schemaVersion: 1, generatedAt, supported: true,
+complete, total: { tokens, cost, sessions, agents }, agents: [{ name, sessions,
+turns, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, lastActive }],
+skipped: { tooLarge, unreadable, overCap, badTimestamp, badValues, longLines,
+dedupeUntracked } }`. `total` and `supported` keep the shape of the earlier stub;
+`total.cost` is always 0 because these are token counts only, with no prices.
+`name` is a label, never the directory: the last dash-separated piece of the
+project directory name (letters and digits) plus 8 hex characters of its SHA-256.
+`?days=N` (1 to 365) limits it to turns in the last N days. Only usage numbers
+and timestamps are read. Symlinks inside the projects tree (project directories
+and `.jsonl` files) are not followed; the projects path itself, or
+`CLAUDE_CONFIG_DIR`, may be a symlink and is resolved normally.
+
+The scan is streamed (64 KiB chunks, one line at a time, so memory stays flat),
+asynchronous (other routes keep answering), one at a time (concurrent requests
+share it) and cached for 30 seconds. It is bounded: files over 50 MB are not read
+(`tooLarge`), at most 5000 files, 256 MB in total, 2000 project directories and a
+10 second budget (the rest in `overCap`), lines over 1 MiB are skipped
+(`longLines`), and `complete` is `false` whenever any file was skipped. A turn
+seen in several files (a resumed session) counts once, by message id plus request
+id. Turns with a missing or implausible timestamp are ignored (`badTimestamp`),
+and a token field that is not a number from 0 to 2^40 counts as 0 (`badValues`),
+so totals never overflow.
+
 
 ### MCP at `/mcp` (`--mcp`)
 

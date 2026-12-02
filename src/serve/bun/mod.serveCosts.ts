@@ -1,74 +1,50 @@
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { scanCosts, type CostsScan } from './mod.scanCosts.ts';
 import { HTTPError } from './serverTypes.ts';
 
-const MAX_BYTES = 50 << 20, MAX_FILES = 5000;
+const TTL_MS = 30_000, MAX_CACHE = 8;
+const cache = new Map<string, { at: number; value: unknown }>();
+const inflight = new Map<string, Promise<unknown>>();
+let tail: Promise<unknown> = Promise.resolve();
 
-type Total = { name: string; sessions: number; turns: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; lastActive: string | null };
-
-const count = (value: unknown): number => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
+const sum = (agents: CostsScan['agents'], pick: (a: CostsScan['agents'][number]) => number) => Math.min(Number.MAX_SAFE_INTEGER, agents.reduce((n, a) => n + pick(a), 0));
 
 /**
- * GET /api/costs: token totals per agent (project directory name) from local
- * Claude Code session files. Reads only usage numbers and timestamps; never
- * returns paths, message text or prices. Symlinks are never followed.
+ * GET /api/costs: token totals per agent from local Claude Code session files.
+ * Reads only usage numbers and timestamps. The agent `name` is a short label
+ * (last path piece plus a hash), never the encoded working directory. The
+ * caller must already have checked the operator token (runBunServe does).
+ * One scan runs at a time, concurrent identical requests share it, and the
+ * result is cached for 30 seconds.
  */
-export function serveCosts(request: Request, signal: AbortSignal, env: NodeJS.ProcessEnv = process.env, now = Date.now()): unknown {
+export async function serveCosts(request: Request, signal: AbortSignal, env: NodeJS.ProcessEnv = process.env): Promise<unknown> {
   const url = new URL(request.url);
   const keys = [...url.searchParams.keys()];
   const values = url.searchParams.getAll('days');
   if (keys.some(key => key !== 'days') || values.length > 1 || (values.length && (!/^[0-9]{1,3}$/.test(values[0]) || Number(values[0]) < 1 || Number(values[0]) > 365)))
     throw new HTTPError(400, 'invalid_days', { error: 'invalid_days', hint: 'GET /api/costs?days=30 (days is a whole number from 1 to 365)' });
-  const cutoff = values.length ? now - Number(values[0]) * 86_400_000 : 0;
+  const days = values.length ? Number(values[0]) : 0;
   const root = join(env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), '.claude'), 'projects');
-  const skipped = { tooLarge: 0, unreadable: 0, overCap: 0 };
-  const files: { dir: string; path: string; mtime: number }[] = [];
-  let projects: import('node:fs').Dirent[] = [];
-  try { projects = readdirSync(root, { withFileTypes: true }); } catch { /* no session directory: empty report */ }
-  for (const project of projects) {
-    if (!project.isDirectory()) continue; // a symlink is neither a directory nor a file here
-    let entries: import('node:fs').Dirent[];
-    try { entries = readdirSync(join(root, project.name), { withFileTypes: true }); } catch { skipped.unreadable++; continue; }
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
-      const path = join(root, project.name, entry.name);
-      try {
-        const stat = lstatSync(path);
-        if (!stat.isFile()) continue;
-        if (stat.size > MAX_BYTES) { skipped.tooLarge++; continue; }
-        if (cutoff && stat.mtimeMs < cutoff) continue;
-        files.push({ dir: project.name, path, mtime: stat.mtimeMs });
-      } catch { skipped.unreadable++; }
-    }
+  const key = root + '\0' + days;
+  signal.throwIfAborted();
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < TTL_MS) return hit.value;
+  let pending = inflight.get(key);
+  if (!pending) {
+    pending = tail.then(async () => {
+      const now = Date.now();
+      const scan = await scanCosts(root, days ? now - days * 86_400_000 : 0, now);
+      const value = { schemaVersion: 1, generatedAt: new Date(now).toISOString(), supported: true, complete: scan.complete,
+        total: { tokens: sum(scan.agents, a => a.inputTokens + a.outputTokens + a.cacheReadTokens + a.cacheWriteTokens), cost: 0, sessions: sum(scan.agents, a => a.sessions), agents: scan.agents.length },
+        agents: scan.agents, skipped: scan.skipped };
+      if (cache.size >= MAX_CACHE) cache.delete(cache.keys().next().value as string);
+      cache.set(key, { at: Date.now(), value });
+      return value;
+    }).finally(() => inflight.delete(key));
+    inflight.set(key, pending);
+    tail = pending.then(() => undefined, () => undefined);
   }
-  files.sort((a, b) => b.mtime - a.mtime);
-  skipped.overCap = Math.max(0, files.length - MAX_FILES);
-  const agents = new Map<string, Total>();
-  for (const file of files.slice(0, MAX_FILES)) {
-    signal.throwIfAborted();
-    let text: string;
-    try { text = readFileSync(file.path, 'utf8'); } catch { skipped.unreadable++; continue; }
-    const seen = new Set<string>();
-    let total: Total | undefined, active = false;
-    for (const line of text.split('\n')) {
-      if (!line.includes('"usage"')) continue;
-      let record: any;
-      try { record = JSON.parse(line); } catch { continue; }
-      const usage = record?.message?.usage;
-      if (!usage || typeof usage !== 'object') continue;
-      const stamp = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
-      if (cutoff && !(stamp >= cutoff)) continue;
-      const id = typeof record.message.id === 'string' ? record.message.id + '/' + (typeof record.requestId === 'string' ? record.requestId : '') : '';
-      if (id) { if (seen.has(id)) continue; seen.add(id); }
-      total ??= agents.get(file.dir) ?? { name: file.dir, sessions: 0, turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, lastActive: null };
-      agents.set(file.dir, total);
-      if (!active) { active = true; total.sessions++; }
-      total.turns++;
-      total.inputTokens += count(usage.input_tokens); total.outputTokens += count(usage.output_tokens);
-      total.cacheReadTokens += count(usage.cache_read_input_tokens); total.cacheWriteTokens += count(usage.cache_creation_input_tokens);
-      if (Number.isFinite(stamp)) { const iso = new Date(stamp).toISOString(); if (!total.lastActive || iso > total.lastActive) total.lastActive = iso; }
-    }
-  }
-  return { schemaVersion: 1, generatedAt: new Date(now).toISOString(), agents: [...agents.values()].sort((a, b) => (b.lastActive ?? '').localeCompare(a.lastActive ?? '') || a.name.localeCompare(b.name)), skipped };
+  // A client that goes away stops waiting; the shared scan keeps running for the others.
+  return await Promise.race([pending, new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))]);
 }

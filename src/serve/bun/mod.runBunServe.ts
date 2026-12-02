@@ -148,6 +148,11 @@ export async function runBunServe(args: string[]): Promise<number> {
               return serveAPI(synthetic, route, config, backend, started, signal, delivery, deliveryHistory);
             } }, headers));
         }
+        // /api/costs reads local session files, so it is never part of the open
+        // demo reads: it needs the real operator token in every standalone mode
+        // (--insecure-no-token and --demo included), and without a configured
+        // token it is refused. --demo's write window does not count as a token.
+        if (!config.engine && path === '/api/costs' && !tokenOk) return failure(401, 'operator_token_required');
         if (!config.engine) {
           if (config.insecure && !isWrite) { /* read-only demo access */ }
           else if (config.insecure && isWrite && !authenticated) {
