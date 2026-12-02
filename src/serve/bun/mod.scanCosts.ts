@@ -10,7 +10,7 @@ export const COSTS_LIMITS = {
 };
 
 export type CostsAgent = { name: string; sessions: number; turns: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; lastActive: string | null };
-export type CostsSkipped = { tooLarge: number; unreadable: number; overCap: number; badTimestamp: number; badValues: number; longLines: number; dedupeUntracked: number };
+export type CostsSkipped = { tooLarge: number; unreadable: number; overCap: number; badTimestamp: number; badUsage: number; badValues: number; longLines: number; dedupeUntracked: number };
 export type CostsScan = { agents: CostsAgent[]; skipped: CostsSkipped; complete: boolean };
 
 type Turn = { dir: string; file: string; stamp: number; i: number; o: number; r: number; w: number };
@@ -20,7 +20,9 @@ const add = (a: number, b: number) => Math.min(Number.MAX_SAFE_INTEGER, a + b);
 const earlier = (a: { stamp: number; dir: string; file: string }, b: { stamp: number; dir: string; file: string }) =>
   a.stamp !== b.stamp ? a.stamp < b.stamp : a.dir !== b.dir ? a.dir < b.dir : a.file < b.file;
 // Among copies of one message, the fullest one: more output tokens, then more tokens overall.
-const fuller = (a: Turn, b: Turn) => a.o !== b.o ? a.o > b.o : a.i + a.r + a.w > b.i + b.r + b.w;
+// Total order, so the winner never depends on file or read order: output tokens, then all tokens, then input, then cache read (cache write follows from those).
+const fuller = (a: Turn, b: Turn) => a.o !== b.o ? a.o > b.o : a.i + a.o + a.r + a.w !== b.i + b.o + b.r + b.w ? a.i + a.o + a.r + a.w > b.i + b.o + b.r + b.w : a.i !== b.i ? a.i > b.i : a.r > b.r;
+const unknownType = (d: import('node:fs').Dirent) => !d.isFile() && !d.isDirectory() && !d.isSymbolicLink() && !d.isFIFO() && !d.isSocket() && !d.isCharacterDevice() && !d.isBlockDevice();
 
 /**
  * Token totals per project from Claude Code session files under `root`.
@@ -41,19 +43,19 @@ const fuller = (a: Turn, b: Turn) => a.o !== b.o ? a.o > b.o : a.i + a.r + a.w >
  */
 export async function scanCosts(root: string, cutoff: number, now: number, limits = COSTS_LIMITS): Promise<CostsScan> {
   const deadline = Date.now() + limits.maxMillis;
-  const skipped: CostsSkipped = { tooLarge: 0, unreadable: 0, overCap: 0, badTimestamp: 0, badValues: 0, longLines: 0, dedupeUntracked: 0 };
+  const skipped: CostsSkipped = { tooLarge: 0, unreadable: 0, overCap: 0, badTimestamp: 0, badUsage: 0, badValues: 0, longLines: 0, dedupeUntracked: 0 };
   const files: { dir: string; name: string; path: string; mtime: number; size: number }[] = [];
   let projects: import('node:fs').Dirent[] = [];
   try { projects = await readdir(root, { withFileTypes: true }); } catch (error: any) { if (error?.code !== 'ENOENT') skipped.unreadable++; }
   let examined = projects.length;
   discovery: for (const project of projects) {
-    if (!project.isDirectory()) continue;
+    if (!project.isDirectory() && !(unknownType(project) && await lstat(join(root, project.name)).then(s => s.isDirectory(), () => false))) continue;
     if (examined >= limits.maxEntries || Date.now() > deadline) { skipped.overCap++; break; }
     let entries: import('node:fs').Dirent[];
     try { entries = await readdir(join(root, project.name), { withFileTypes: true }); } catch { skipped.unreadable++; continue; }
     for (const entry of entries) {
       if (++examined > limits.maxEntries || ((examined & 255) === 0 && Date.now() > deadline)) { skipped.overCap++; break discovery; }
-      if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
+      if (!entry.name.endsWith('.jsonl') || (!entry.isFile() && !unknownType(entry))) continue;
       const path = join(root, project.name, entry.name);
       try {
         const stat = await lstat(path);
@@ -86,9 +88,10 @@ export async function scanCosts(root: string, cutoff: number, now: number, limit
     const handle = (line: string) => {
       if (!line.includes('"usage"')) return;
       let record: any;
-      try { record = JSON.parse(line); } catch { return; }
+      try { record = JSON.parse(line); } catch { skipped.badUsage++; return; }
       const usage = record?.message?.usage;
-      if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return;
+      if (usage === undefined || usage === null) return;
+      if (typeof usage !== 'object' || Array.isArray(usage)) { skipped.badUsage++; return; }
       const stamp = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
       if (!Number.isFinite(stamp) || stamp < EARLIEST || stamp > now + 86_400_000) { skipped.badTimestamp++; return; }
       if (cutoff && stamp < cutoff) return;
@@ -110,6 +113,6 @@ export async function scanCosts(root: string, cutoff: number, now: number, limit
   }
   for (const turn of turns.values()) credit(turn);
   const list: CostsAgent[] = [...agents.values()].map(({ files: set, ...agent }) => ({ ...agent, sessions: set.size }));
-  const complete = skipped.tooLarge === 0 && skipped.unreadable === 0 && skipped.overCap === 0 && skipped.longLines === 0 && skipped.dedupeUntracked === 0;
+  const complete = skipped.tooLarge === 0 && skipped.unreadable === 0 && skipped.overCap === 0 && skipped.longLines === 0 && skipped.dedupeUntracked === 0 && skipped.badTimestamp === 0 && skipped.badUsage === 0;
   return { agents: list.sort((a, b) => (b.lastActive ?? '').localeCompare(a.lastActive ?? '') || a.name.localeCompare(b.name)), skipped, complete };
 }

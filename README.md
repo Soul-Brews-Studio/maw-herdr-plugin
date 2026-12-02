@@ -461,7 +461,7 @@ them there) are not read and are not counted. It returns
 `{ schemaVersion: 1, generatedAt, supported: true, complete, total: { tokens, cost,
 sessions, agents }, agents: [{ name, sessions, turns, inputTokens, outputTokens,
 cacheReadTokens, cacheWriteTokens, lastActive }], skipped: { tooLarge, unreadable,
-overCap, badTimestamp, badValues, longLines, dedupeUntracked } }`. `total` and
+overCap, badTimestamp, badUsage, badValues, longLines, dedupeUntracked } }`. `total` and
 `supported` keep the shape of the earlier stub; `total.cost` is always 0 because
 these are token counts only, with no prices. `name` is a label, never the
 directory: the last dash-separated piece of the project directory name (letters
@@ -483,9 +483,9 @@ those with a file inside the `days` window, newest first) are used, and the scan
 has a 10 second budget (anything left over is `overCap`); lines over 1 MiB are
 skipped (`longLines`); an unreadable file or an unreadable projects directory
 (anything but a missing one) is `unreadable`. `complete` is `false` when any of
-`tooLarge`, `unreadable`, `overCap`, `longLines` or `dedupeUntracked` is above 0;
-`badTimestamp` and `badValues` do not change it, because those lines are ignored
-or counted as 0 on purpose.
+`tooLarge`, `unreadable`, `overCap`, `longLines`, `dedupeUntracked`, `badTimestamp` or
+`badUsage` is above 0 (data was left out or may be double counted); only
+`badValues` does not change it, because a bad number counts as 0 on purpose.
 
 A turn is a `message.id` plus `requestId`. A turn seen in several files (a
 resumed session) counts once, and is credited to the file where its timestamp is
@@ -494,9 +494,22 @@ between projects. Its token counts come from the copy with the most output token
 (then the most tokens overall), because a streamed message can be logged more than
 once. Up to 100,000 turns are tracked for this; past that, turns are still counted
 but cannot be matched across files, counted in `dedupeUntracked`. Turns with a
-missing or implausible timestamp are ignored (`badTimestamp`), and a token field
+missing or implausible timestamp are ignored (`badTimestamp`), a line holding
+`"usage"` that is not valid JSON, or whose `message.usage` is not an object, is
+ignored (`badUsage`), and a token field
 that is not a number from 0 to 2^40 counts as 0 (`badValues`), so totals never
 overflow. A leading byte-order mark is ignored.
+
+Queue and limits: at most two scans may wait behind the running one, so further
+distinct `days` values get `429 costs_busy` (with a retry command in `hint`), and
+a waiting scan whose every client has disconnected is dropped before it starts.
+Equal copies of a turn are told apart by output tokens, total tokens, input
+tokens, then cache-read tokens, so the winner never depends on file times. Stated
+limits: with `?days=N`, a resumed turn whose older copy lies outside the window
+is credited to the file that still has it in range, so attribution can differ
+between windows; a filesystem whose `readdir` reports no file type is handled by
+an `lstat` check (untested here, no such filesystem was available).
+
 
 
 

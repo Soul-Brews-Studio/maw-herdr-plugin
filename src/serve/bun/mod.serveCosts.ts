@@ -3,10 +3,12 @@ import { join } from 'node:path';
 import { COSTS_LIMITS, scanCosts, type CostsScan } from './mod.scanCosts.ts';
 import { HTTPError } from './serverTypes.ts';
 
-const TTL_MS = 30_000, MAX_CACHE = 8, HARD_MS = COSTS_LIMITS.maxMillis + 2_000;
+const TTL_MS = 30_000, MAX_CACHE = 8, MAX_WAITING = 2, HARD_MS = COSTS_LIMITS.maxMillis + 2_000;
+type Entry = { promise: Promise<unknown>; waiters: number; started: boolean; abandoned: boolean };
 const cache = new Map<string, { at: number; value: unknown }>();
-const inflight = new Map<string, Promise<unknown>>();
+const inflight = new Map<string, Entry>();
 let tail: Promise<unknown> = Promise.resolve();
+let waiting = 0; // scans queued behind the running one
 
 const sum = (agents: CostsScan['agents'], pick: (a: CostsScan['agents'][number]) => number) => Math.min(Number.MAX_SAFE_INTEGER, agents.reduce((n, a) => n + pick(a), 0));
 
@@ -16,9 +18,11 @@ const sum = (agents: CostsScan['agents'], pick: (a: CostsScan['agents'][number])
  * text. The agent `name` is a short label (last path piece plus a hash), never
  * the encoded working directory. The caller must already have checked the
  * operator token (runBunServe does; engine mode leaves that to the gateway).
- * One scan runs at a time, concurrent identical requests share it, the result
- * is cached for 30 seconds on a monotonic clock, and a hard timeout guarantees
- * the shared scan always settles, so one bad file cannot wedge later requests.
+ * One scan runs at a time and concurrent identical requests share it. At most
+ * two other scans may wait (further distinct `days` values get 429), and a
+ * waiting scan whose every client has gone away is dropped before it starts.
+ * The result is cached for 30 seconds on a monotonic clock, and a hard timeout
+ * guarantees the running scan always settles.
  */
 export async function serveCosts(request: Request, signal: AbortSignal, tokenFile?: string, env: NodeJS.ProcessEnv = process.env): Promise<unknown> {
   const url = new URL(request.url);
@@ -33,10 +37,15 @@ export async function serveCosts(request: Request, signal: AbortSignal, tokenFil
   signal.throwIfAborted();
   const hit = cache.get(key);
   if (hit && performance.now() - hit.at < TTL_MS) return hit.value;
-  let pending = inflight.get(key);
-  if (!pending) {
+  let entry = inflight.get(key);
+  if (!entry) {
+    if (waiting >= MAX_WAITING) throw new HTTPError(429, 'costs_busy', { error: 'costs_busy', hint: `sleep 10 && ${fix(days || 30)}` });
+    const created: Entry = { promise: Promise.resolve(), waiters: 0, started: false, abandoned: false };
     const failed = (error: string) => new HTTPError(503, error, { error, hint: fix(7) });
-    pending = tail.then(async () => {
+    waiting++;
+    created.promise = tail.then(async () => {
+      if (created.abandoned) throw failed('costs_scan_abandoned');
+      waiting--; created.started = true;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const now = Date.now();
@@ -51,10 +60,24 @@ export async function serveCosts(request: Request, signal: AbortSignal, tokenFil
         cache.set(key, { at: performance.now(), value });
         return value;
       } finally { clearTimeout(timer); }
-    }).finally(() => inflight.delete(key));
-    inflight.set(key, pending);
-    tail = pending.then(() => undefined, () => undefined);
+    }).finally(() => { if (inflight.get(key) === created) inflight.delete(key); });
+    created.promise.catch(() => {});
+    inflight.set(key, created);
+    tail = created.promise.then(() => undefined, () => undefined);
+    entry = created;
   }
-  // A client that goes away stops waiting; the shared scan keeps running for the others.
-  return await Promise.race([pending, new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))]);
+  const mine = entry;
+  mine.waiters++;
+  let onAbort = () => {};
+  try {
+    // A client that goes away stops waiting; a scan nobody waits for is dropped if it has not started.
+    return await Promise.race([mine.promise, new Promise<never>((_, reject) => {
+      onAbort = () => {
+        mine.waiters--;
+        if (mine.waiters === 0 && !mine.started && !mine.abandoned) { mine.abandoned = true; waiting--; if (inflight.get(key) === mine) inflight.delete(key); }
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    })]);
+  } finally { signal.removeEventListener('abort', onAbort); }
 }

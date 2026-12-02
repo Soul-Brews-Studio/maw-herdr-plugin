@@ -234,6 +234,35 @@ try {
   });
   swapper.kill("SIGKILL");
 
+  // ---- round three: tie-break, counters that make a report incomplete ----
+  const tieHome = makeHome();
+  const tieX = put(tieHome, '-tmp-fixtureuser-tie-x', '1.jsonl', [turn('tie', 1000, 10, 5, 0, 0)]);
+  const tieY = put(tieHome, '-tmp-fixtureuser-tie-y', '1.jsonl', [turn('tie', 1000, 0, 5, 10, 0)]);
+  const tie = await start(tieHome, ['TOKEN']);
+  await check('tied-copies-pick-the-same-winner-whatever-the-file-times', async () => {
+    const shape = r => r.agents.map(a => [a.name.split('-')[0], a.turns, a.inputTokens, a.outputTokens, a.cacheReadTokens]);
+    utimesSync(tieX, new Date(now - 9000), new Date(now - 9000)); utimesSync(tieY, new Date(now - 100), new Date(now - 100));
+    const first = await (await tie.get('/api/costs?days=300')).json();
+    utimesSync(tieX, new Date(now - 100), new Date(now - 100)); utimesSync(tieY, new Date(now - 9000), new Date(now - 9000));
+    const second = await (await tie.get('/api/costs?days=301')).json();
+    assert.deepEqual(shape(first), shape(second));
+    assert.deepEqual(shape(first), [['x', 1, 10, 5, 0]]);
+  });
+  const stampHome = makeHome();
+  put(stampHome, '-tmp-fixtureuser-flag-stamp', 'a.jsonl', [turn('ok1', 1000, 1, 1, 0, 0), turn('bad1', 0, 5, 5, 0, 0).replace(/"timestamp":"[^"]*"/, '"timestamp":"garbage"')]);
+  const stampServer = await start(stampHome, ['TOKEN']);
+  await check('bad-timestamp-makes-report-incomplete', async () => {
+    const r = await (await stampServer.get('/api/costs')).json();
+    assert.equal(r.skipped.badTimestamp, 1); assert.equal(r.complete, false); assert.equal(r.total.sessions, 1);
+  });
+  const usageHome = makeHome();
+  put(usageHome, '-tmp-fixtureuser-flag-usage', 'a.jsonl', [turn('ok2', 1000, 1, 1, 0, 0), JSON.stringify({ timestamp: iso(500), message: { id: 'u1', usage: 'oops' } }), '{"usage" truncated']);
+  const usageServer = await start(usageHome, ['TOKEN']);
+  await check('unparseable-usage-is-counted-and-incomplete', async () => {
+    const r = await (await usageServer.get('/api/costs')).json();
+    assert.equal(r.skipped.badUsage, 2); assert.equal(r.complete, false); assert.equal(r.agents[0].turns, 1);
+  });
+
   // ---- load server: many real lines, the event loop must stay free, concurrent requests share one scan ----
   const loadHome = makeHome();
   const lineText = i => JSON.stringify({ timestamp: iso(1000), requestId: 'r' + i, message: { id: 'm' + i, content: 'y'.repeat(120), usage: { input_tokens: 1, output_tokens: 1 } } }) + '\n';
@@ -257,6 +286,21 @@ try {
     assert.equal(results[0].total.agents, 13); assert.equal(results[0].skipped.overCap, 0);
   });
   await check('memory-stays-bounded', () => assert.ok(grew < 220, `server peak RSS grew ${Math.round(grew)} MB scanning ${loadFiles.length} files (${Math.round(elapsed)} ms)`));
+  await check('waiting-scans-are-bounded-and-abandoned-ones-dropped', async () => {
+    const t0 = performance.now();
+    const first = load.get('/api/costs?days=10').then(async r => { await r.text(); return performance.now() - t0; });
+    await new Promise(r => setTimeout(r, 100));
+    const gone = [11, 12].map(d => fetch(load.url + '/api/costs?days=' + d, { headers: { Origin: load.url, Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(200) }).then(r => r.text(), () => 'aborted'));
+    await Promise.all(gone);
+    const fourth = await load.get('/api/costs?days=13'); await fourth.text();
+    const tFourth = performance.now() - t0, tFirst = await first;
+    assert.equal(fourth.status, 200, 'the queue slot of aborted clients is free again');
+    assert.ok(tFourth < tFirst * 2.7, `fourth scan waited behind abandoned scans: first ${Math.round(tFirst)} ms, fourth ${Math.round(tFourth)} ms`);
+    const burst = await Promise.all([21, 22, 23, 24, 25, 26].map(d => load.get('/api/costs?days=' + d).then(async r => [r.status, await r.json()])));
+    const busy = burst.filter(([status]) => status === 429);
+    assert.equal(busy.length, 3, JSON.stringify(burst.map(b => b[0])));
+    assert.equal(busy[0][1].error, 'costs_busy'); assert.ok(busy[0][1].hint.includes('curl '));
+  });
   for (const file of loadFiles) truncateSync(file, 0); // leave no large fixture behind
   console.log(`# load: worst health ${Math.round(worst)} ms, rss growth ${Math.round(grew)} MB, wall ${Math.round(elapsed)} ms`);
 } finally {
