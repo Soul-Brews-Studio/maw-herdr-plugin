@@ -41,6 +41,7 @@ const agents = {
   'boxe-b': [{ pane_id: 'w1:p1', terminal_title_stripped: 'neo', cwd: '/x/neo', agent_status: 'idle' }],
   'boxg': [null, 5, 'str', [], { pane_id: 'w1:p1', terminal_title_stripped: 'tough', cwd: 42, agent_status: 7 }],
   'boxh': Array.from({ length: 60 }, (_, i) => ({ pane_id: 'w1:p' + i, terminal_title_stripped: 'many' + i, cwd: '/x/m' + i, agent_status: 'idle' })),
+  'boxz': [{ pane_id: 'w1:p1', terminal_title_stripped: 'samey', cwd: '/x/s1', agent_status: 'idle' }, { pane_id: 'w1:p2', terminal_title_stripped: 'sa\u200bmey', cwd: '/x/s2', agent_status: 'idle' }],
   'boxc': [{ pane_id: 'w9:p9', terminal_title_stripped: 'solo', workspace_id: 'w9', cwd: '/x/solo', agent_status: 'working' }],
 };
 const localSnap = { workspaces: [{ workspace_id: 'wL', label: 'localws' }], tabs: [], agents: [], panes: [{ pane_id: 'wL:p1', workspace_id: 'wL', agent: 'claude', agent_status: 'idle' }] };
@@ -57,7 +58,7 @@ const agents = ${JSON.stringify(agents)};
 const snap = ${JSON.stringify(localSnap)};
 const j = o => console.log(JSON.stringify(o));
 if (argv.join(' ') === 'machine list') {
-  console.log('id1\\tboxb-teamx\\tuser@host-x\\tdefault\\tenabled\\nid2\\tboxb-teamy\\tuser@host-y\\tdefault\\tenabled\\nid3\\tboxc\\tuser@host-c\\tdefault\\tenabled\\nid4\\t-evil\\tu@h\\tdefault\\tenabled\\nid5\\tboxc\\tu@h\\tdefault\\tenabled\\nid6\\tboxd\\tu@h\\tdefault\\tenabled\\nid7\\tboxe-a\\tu@h\\tdefault\\tenabled\\nid8\\tboxe-b\\tu@h\\tdefault\\tenabled\\nid9\\tboxf\\tu@h\\tdefault\\tenabled\\nid10\\tboxg\\tu@h\\tdefault\\tenabled\\nid11\\tboxh\\tu@h\\tdefault\\tenabled\\nid12\\tboxb-teamy\\tu@h\\tdefault\\tenabled\\nid4\\toff-box\\tuser@host-o\\tdefault\\tdisabled');
+  console.log('id1\\tboxb-teamx\\tuser@host-x\\tdefault\\tenabled\\nid2\\tboxb-teamy\\tuser@host-y\\tdefault\\tenabled\\nid3\\tboxc\\tuser@host-c\\tdefault\\tenabled\\nid4\\t-evil\\tu@h\\tdefault\\tenabled\\nid5\\tboxc\\tu@h\\tdefault\\tenabled\\nid6\\tboxd\\tu@h\\tdefault\\tenabled\\nid7\\tboxe-a\\tu@h\\tdefault\\tenabled\\nid8\\tboxe-b\\tu@h\\tdefault\\tenabled\\nid9\\tboxf\\tu@h\\tdefault\\tenabled\\nid10\\tboxg\\tu@h\\tdefault\\tenabled\\nid11\\tboxh\\tu@h\\tdefault\\tenabled\\nid12\\tboxb-teamy\\tu@h\\tdefault\\tenabled\\nid4\\toff-box\\tuser@host-o\\tdefault\\tdisabled\\nid99\\tboxz\\tu@h\\tdefault\\tenabled');
 } else if (argv[0] === '--machine') {
   const m = argv[1], verb = argv.slice(2, 4).join(' ');
   if (process.env.FAKE_HANG === m) {
@@ -245,6 +246,41 @@ ok(calls().every(c => c.join(' ') === 'machine list' || c.slice(0, 4).join(' ') 
 const t0 = Date.now();
 r = maw(['peek', 'boxc:solo'], { FAKE_HANG: 'boxc', MAW_HERDR_MACHINE_TIMEOUT_MS: '600' });
 ok(r.code !== 0 && /did not answer within/.test(r.err) && Date.now() - t0 < 20_000, `timeout: ${r.all}`);
+
+// --- second review ---
+// [r2-1] clean() must stay linear on a long run of C1 string openers (a hostile title or pane text up to the 4 MiB cap)
+{
+  const { clean } = await import(join(root, 'src/cli/mod.machineTarget.mjs'));
+  for (const [name, text] of [['0x9d run', '\x9d'.repeat(300_000)], ['0x90a run', '\x90a'.repeat(150_000)], ['ESC ] run', '\x1b]'.repeat(150_000)]]) {
+    const t = Date.now(); const out = clean(text); const ms = Date.now() - t;
+    ok(ms < 2000 && !/[\x80-\x9f\x1b]/.test(out), `[r2-1] clean ${name}: ${ms} ms`);
+  }
+  ok(clean('a\x9d0;evil\x9cb') === 'ab' && clean('a\x9dno end\nnext', true) === 'a\nnext', '[r2-1] C1 OSC still removed with its payload; unterminated ends at its line');
+}
+// [r2-2] Ctrl-C / SIGTERM on maw must not leave the detached herdr (and its ssh child) running
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  const { spawn } = await import('node:child_process');
+  const pidFile = join(tmp, 'children-' + sig);
+  writeFileSync(pidFile, '');
+  const child = spawn(process.execPath, [entry, 'peek', 'boxc:solo'], { stdio: 'ignore', env: { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: tmp, FAKE_HANG: 'boxc', FAKE_CHILD: pidFile, MAW_HERDR_MACHINE_TIMEOUT_MS: '30000' } });
+  const exited = new Promise(res => child.on('exit', (code, signal) => res({ code, signal })));
+  for (let i = 0; i < 50 && !readFileSync(pidFile, 'utf8').trim(); i++) await new Promise(res => setTimeout(res, 100));
+  child.kill(sig);
+  const how = await Promise.race([exited, new Promise(res => setTimeout(() => res(null), 5000))]);
+  await new Promise(res => setTimeout(res, 400));
+  const pids = readFileSync(pidFile, 'utf8').split('\n').filter(Boolean).map(Number);
+  const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  ok(how !== null && pids.length >= 1 && pids.every(p => !alive(p)), `[r2-2] ${sig}: maw ended (${JSON.stringify(how)}) and herdr's child is gone: ${pids} alive=${pids.map(alive)}`);
+  for (const p of pids) try { process.kill(p, 'SIGKILL'); } catch {}
+  if (how === null) child.kill('SIGKILL');
+}
+// [r2-3] two titles that read the same once cleaned are an ambiguity, not a silent pick
+r = maw(['hey', 'boxz:samey', 'hi']);
+ok(r.code !== 0 && sent().length === 0 && /matches 2 agents/.test(r.err), `[r2-3] look-alike titles are ambiguous: ${r.all}`);
+// [r2-4] the "by pane id" hint names the verb that was typed
+ok(/by pane id: maw herdr hey boxz:w1:p1 "…"/.test(r.err), `[r2-4] hey hint: ${r.err}`);
+r = maw(['peek', 'boxz:samey']);
+ok(r.code !== 0 && /by pane id: maw herdr peek boxz:w1:p1$/m.test(r.err), `[r2-4] peek hint: ${r.err}`);
 
 if (failures.length) { console.log(failures.map(f => 'FAIL ' + f).join('\n')); console.log(`${failures.length} failing of ${checks}`); process.exit(1); }
 console.log(`PASS smoke-machine-target (${checks} checks)`);

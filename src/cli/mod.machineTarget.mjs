@@ -12,7 +12,7 @@ export function clean(value, keepLines = false) {
   // OSC, DCS, SOS, PM, APC: 7-bit (ESC ] P X ^ _) and C1 single-byte (0x9d 0x90 0x98 0x9e 0x9f) openers take their
   // payload with them, up to BEL, 0x9c or ESC \. Without a terminator they end with their line, never later.
   let s = String(value ?? '')
-    .replace(/(?:\x1b[\]PX^_]|[\x9d\x90\x98\x9e\x9f])[^\x07\x1b\x9c\r\n]*(?:\x07|\x9c|\x1b\\)/g, '')
+    .replace(/(?:\x1b[\]PX^_]|[\x9d\x90\x98\x9e\x9f])[^\x07\x1b\x9c\r\n\x9d\x90\x98\x9e\x9f]*(?:\x07|\x9c|\x1b\\)/g, '')
     .replace(/(?:\x1b[\]PX^_]|[\x9d\x90\x98\x9e\x9f])[^\r\n]*/g, '')
     .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?/g, '')              // CSI, 7-bit and C1
     .replace(/\x1b[ -~]?/g, '');                                   // any other ESC pair
@@ -34,15 +34,32 @@ function handCommand(label, argv) {
   return `herdr --machine ${clean(label)} ${shown.map(a => clean(a)).join(' ')}`;
 }
 
+// herdr runs detached (own process group) so a timeout can end its ssh child too. A detached child no longer gets the
+// terminal's Ctrl-C, so maw ends every live group itself when it exits or is signalled.
+const live = new Set();
+const killPid = pid => { try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch {} } };
+const killLive = () => { for (const pid of live) killPid(pid); live.clear(); };
+let hooked = false;
+function track(child) {
+  if (!child.pid) return;
+  live.add(child.pid);
+  child.on('close', () => live.delete(child.pid));
+  if (hooked) return;
+  hooked = true;
+  process.once('exit', killLive);
+  for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) process.once(sig, () => { killLive(); process.exit(code); });
+}
+
 /** Run `herdr --machine <label> ...argv`, argv array only. Rejects with a one-line message.
  *  herdr runs in its own process group, so a timeout also ends the ssh child it started. */
 export function herdrMachine(label, argv, { timeout = TIMEOUT_MS } = {}) {
   return new Promise((ok, fail) => {
     const fix = handCommand(label, argv);
     const child = spawn('herdr', ['--machine', label, ...argv], { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    track(child);
     const out = []; const err = [];
     let size = 0; let done = false;
-    const killGroup = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch {} } };
+    const killGroup = () => { if (child.pid) killPid(child.pid); };
     const end = (fn, value) => { if (done) return; done = true; clearTimeout(timer); killGroup(); fn(value); };
     const timer = setTimeout(() => end(fail, new Error(`machine '${label}' did not answer within ${Math.round(timeout / 1000)}s\n  try it by hand: ${fix}`)), timeout);
     child.stdout.on('data', d => { size += d.length; if (size > MAX_BYTES) return end(fail, new Error(`machine '${label}' sent more than ${MAX_BYTES / 1048576} MiB; stopped reading\n  try it by hand: ${fix}`)); out.push(d); });
@@ -60,8 +77,9 @@ export function herdrMachine(label, argv, { timeout = TIMEOUT_MS } = {}) {
 export async function machineLabels() {
   const text = await new Promise((ok, fail) => {
     const child = spawn('herdr', ['machine', 'list'], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+    track(child);
     const out = []; let size = 0;
-    const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} fail(new Error('timeout')); }, TIMEOUT_MS);
+    const timer = setTimeout(() => { if (child.pid) killPid(child.pid); fail(new Error('timeout')); }, TIMEOUT_MS);
     child.stdout.on('data', d => { size += d.length; if (size <= MAX_BYTES) out.push(d); });
     child.on('error', fail);
     child.on('close', () => { clearTimeout(timer); ok(Buffer.concat(out).toString('utf8')); });
@@ -98,7 +116,8 @@ const oracleVariants = s => (s.endsWith('-oracle') ? [s, s.slice(0, -7)] : [s, `
 
 /** The first tier with hits wins: pane id, title, title +/- "-oracle", cwd basename (same rule). */
 export function matchAgents(agents, target) {
-  const title = a => String(a.terminal_title_stripped ?? '');
+  // compared as shown: two titles that read the same once cleaned are an ambiguity, never a silent pick
+  const title = a => clean(a.terminal_title_stripped);
   const tiers = [
     a => a.pane_id === target,
     a => title(a) === target,
@@ -156,7 +175,7 @@ export async function resolveMachineTarget(raw, { verb = 'hey', precheck } = {})
   if (hits.length === 1) return { machine: hits[0].machine, agent: hits[0].agent, how: ['pane', 'title', 'title (-oracle)', 'cwd'][best], ignored };
   if (hits.length > 1) {
     const first = hits[0];
-    throw new Error(`'${clean(raw)}' matches ${hits.length} agents — nothing was done. Name one:\n${capRows(hits.map(h => `  ${row(h.machine, h.agent)}`)).join('\n')}${tail}\n  by pane id: maw herdr peek ${first.machine}:${first.agent.pane_id}`);
+    throw new Error(`'${clean(raw)}' matches ${hits.length} agents — nothing was done. Name one:\n${capRows(hits.map(h => `  ${row(h.machine, h.agent)}`)).join('\n')}${tail}\n  by pane id: maw herdr ${verb} ${first.machine}:${first.agent.pane_id}${verb === 'hey' ? ' "…"' : ''}`);
   }
   const all = capRows([...listed].flatMap(([m, as]) => as.map(a => `  ${row(m, a)}`)));
   throw new Error(`no agent '${showTarget}' on ${machines.join(', ')}${all.length ? `. Agents there:\n${all.join('\n')}` : failed.length ? '' : ' (it runs no agents)'}${tail}\n  list them: herdr --machine ${machines[0]} agent list`);
