@@ -148,6 +148,92 @@ try {
     assert.equal(again.generatedAt, report.generatedAt, 'second request within the cache window reuses the scan');
   });
 
+  // ---- round two: attribution, directory cap, FIFO swap, edge files ----
+  const edgeHome = makeHome();
+  const stamped = (id, ago, out) => turn(id, ago, 1, out, 0, 0);
+  const bomFile = put(edgeHome, '-tmp-fixtureuser-edge-bom', 'a.jsonl', [stamped('bom1', 1000, 5)]);
+  writeFileSync(bomFile, '﻿' + stamped('bom1', 1000, 5) + '\n');
+  // A streamed message logged twice (partial, then final): the fuller copy counts, once.
+  put(edgeHome, '-tmp-fixtureuser-edge-stream', 'a.jsonl', [stamped('s1', 2000, 2), stamped('s1', 1000, 40)]);
+  put(edgeHome, '-tmp-fixtureuser-edge-long', 'a.jsonl', ['"usage"' + 'x'.repeat(1_200_000), stamped('long1', 500, 1)]);
+  const edge = await start(edgeHome, ['TOKEN']);
+  const edgeReport = await (await edge.get('/api/costs')).json();
+  const edgeAgent = prefix => edgeReport.agents.find(a => a.name.startsWith(prefix + '-'));
+  await check('leading-bom-is-stripped', () => assert.equal(edgeAgent('bom')?.turns, 1, JSON.stringify(edgeReport.agents.map(a => a.name))));
+  await check('streamed-duplicate-keeps-fullest-copy', () => assert.deepEqual([edgeAgent('stream').turns, edgeAgent('stream').outputTokens], [1, 40]));
+  await check('long-line-makes-report-incomplete', () => { assert.equal(edgeReport.skipped.longLines, 1); assert.equal(edgeReport.complete, false); });
+
+  const rootHome = makeHome();
+  mkdirSync(join(rootHome, '.claude'), { recursive: true }); writeFileSync(join(rootHome, '.claude', 'projects'), 'not a directory');
+  const rootServer = await start(rootHome, ['TOKEN']);
+  await check('unreadable-root-is-incomplete', async () => {
+    const r = await (await rootServer.get('/api/costs')).json();
+    assert.equal(r.skipped.unreadable, 1); assert.equal(r.complete, false);
+  });
+  await check('empty-home-is-complete', async () => {
+    const emptyHome = makeHome(); const server = await start(emptyHome, ['TOKEN']);
+    const r = await (await server.get('/api/costs')).json();
+    assert.deepEqual([r.complete, r.agents.length, r.skipped.unreadable], [true, 0, 0]);
+  });
+  await check('invalid-days-hint-is-a-runnable-command', async () => {
+    const r = await (await main.get('/api/costs?days=0')).json();
+    assert.ok(r.hint.startsWith('curl ') && r.hint.includes(join(home, 'token')) && r.hint.includes(main.url + '/api/costs?days=30'), r.hint);
+  });
+
+  const attrHome = makeHome();
+  const original = put(attrHome, '-tmp-fixtureuser-attr-first', 'orig.jsonl', [stamped('t1', 3 * day, 1), stamped('t2', 2 * day, 2)]);
+  const resumed = put(attrHome, '-tmp-fixtureuser-attr-second', 'resume.jsonl', [stamped('t1', 3 * day, 1), stamped('t2', 2 * day, 2), stamped('t3', 1 * day, 4)]);
+  utimesSync(original, new Date(now - 2 * day), new Date(now - 2 * day)); utimesSync(resumed, new Date(now - 1000), new Date(now - 1000));
+  const attr = await start(attrHome, ['TOKEN']);
+  await check('attribution-is-by-earliest-timestamp-not-file-time', async () => {
+    const shape = r => Object.fromEntries(r.agents.map(a => [a.name.split('-')[0], a.turns]));
+    const before = await (await attr.get('/api/costs?days=300')).json();
+    assert.deepEqual(shape(before), { first: 2, second: 1 });
+    utimesSync(original, new Date(now - 500), new Date(now - 500)); utimesSync(resumed, new Date(now - 2 * day), new Date(now - 2 * day));
+    const after = await (await attr.get('/api/costs?days=301')).json();
+    assert.deepEqual(shape(after), { first: 2, second: 1 });
+    assert.deepEqual(before.agents.map(a => [a.name, a.turns, a.outputTokens]), after.agents.map(a => [a.name, a.turns, a.outputTokens]));
+  });
+
+  const capHome = makeHome();
+  for (let i = 0; i < 4100; i++) { const f = put(capHome, '-tmp-fixtureuser-stale-' + i, 's.jsonl', [stamped('st' + i, 90 * day, 1)]); utimesSync(f, new Date(now - 90 * day), new Date(now - 90 * day)); }
+  for (let i = 0; i < 20; i++) put(capHome, '-tmp-fixtureuser-live-' + i, 's.jsonl', [stamped('lv' + i, 1000, 1)]);
+  const cap = await start(capHome, ['TOKEN']);
+  await check('directory-cap-counts-only-directories-in-range', async () => {
+    const r = await (await cap.get('/api/costs?days=7')).json();
+    assert.equal(r.agents.length, 20, 'active projects found among 4100 stale directories');
+    assert.equal(r.skipped.overCap, 0);
+  });
+
+  const entriesHome = makeHome();
+  for (let d = 0; d < 13; d++) { const dir = join(entriesHome, '.claude', 'projects', '-tmp-fixtureuser-many-' + d); mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < 5000; i++) { const f = join(dir, i + '.jsonl'); writeFileSync(f, ''); utimesSync(f, new Date(now - 90 * day), new Date(now - 90 * day)); } }
+  const entries = await start(entriesHome, ['TOKEN']);
+  await check('entries-examined-are-capped-and-reported', async () => {
+    const t = performance.now();
+    const r = await (await entries.get('/api/costs?days=7')).json();
+    assert.ok(r.skipped.overCap > 0 && r.complete === false, JSON.stringify(r.skipped));
+    assert.ok(performance.now() - t < 8000);
+  });
+
+  const fifoHome = makeHome();
+  const fifoDir = join(fifoHome, '.claude', 'projects', '-tmp-fixtureuser-fifo'); mkdirSync(fifoDir, { recursive: true });
+  const spare = join(fifoHome, 'spare'); mkdirSync(spare);
+  const names = Array.from({ length: 300 }, (_, i) => i + '.jsonl');
+  for (const name of names) { writeFileSync(join(fifoDir, name), stamped('f' + name, 1000, 1) + '\n'); execFileSync('mkfifo', [join(spare, name)]); writeFileSync(join(spare, 'r' + name), stamped('f' + name, 1000, 1) + '\n'); }
+  const swapper = spawn('bun', ['-e', `const fs=require('fs');const [d,s]=process.argv.slice(1);const n=${JSON.stringify(names)};let k=0;setInterval(()=>{for(const x of n){try{const t=d+'/'+x+'.tmp';try{fs.unlinkSync(t)}catch{};fs.linkSync(s+'/'+(k%2?'r':'')+x,t);fs.renameSync(t,d+'/'+x);}catch{}}k++;},0);`, fifoDir, spare], { stdio: 'ignore' });
+  const fifo = await start(fifoHome, ['TOKEN']);
+  await check('file-swapped-for-fifo-does-not-wedge-the-scan', async () => {
+    const t = performance.now();
+    const first = await fifo.get('/api/costs');
+    assert.equal(first.status, 200, 'first request status ' + first.status + ' after ' + Math.round(performance.now() - t) + ' ms');
+    assert.ok(performance.now() - t < 13000, 'settled in time');
+    swapper.kill('SIGKILL');
+    const later = await fifo.get('/api/costs?days=3');
+    assert.equal(later.status, 200, 'later request status ' + later.status);
+  });
+  swapper.kill("SIGKILL");
+
   // ---- load server: many real lines, the event loop must stay free, concurrent requests share one scan ----
   const loadHome = makeHome();
   const lineText = i => JSON.stringify({ timestamp: iso(1000), requestId: 'r' + i, message: { id: 'm' + i, content: 'y'.repeat(120), usage: { input_tokens: 1, output_tokens: 1 } } }) + '\n';

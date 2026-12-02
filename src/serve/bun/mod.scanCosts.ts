@@ -1,63 +1,88 @@
-import { createReadStream } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { costsField } from './mod.costsField.ts';
 import { costsLabel } from './mod.costsLabel.ts';
+import { readCostsFile } from './mod.readCostsFile.ts';
 
 export const COSTS_LIMITS = {
-  maxFileBytes: 50 << 20, maxFiles: 5000, maxDirs: 2000, maxCandidates: 20000,
-  maxTotalBytes: 256 << 20, maxLineChars: 1 << 20, maxSeen: 250_000, maxMillis: 10_000,
+  maxFileBytes: 50 << 20, maxFiles: 5000, maxDirs: 2000, maxEntries: 60_000,
+  maxTotalBytes: 256 << 20, maxLineChars: 1 << 20, maxSeen: 100_000, maxMillis: 10_000,
 };
 
 export type CostsAgent = { name: string; sessions: number; turns: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; lastActive: string | null };
 export type CostsSkipped = { tooLarge: number; unreadable: number; overCap: number; badTimestamp: number; badValues: number; longLines: number; dedupeUntracked: number };
 export type CostsScan = { agents: CostsAgent[]; skipped: CostsSkipped; complete: boolean };
 
+type Turn = { dir: string; file: string; stamp: number; i: number; o: number; r: number; w: number };
 const KEYS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const;
 const EARLIEST = Date.UTC(2020, 0, 1);
 const add = (a: number, b: number) => Math.min(Number.MAX_SAFE_INTEGER, a + b);
+const earlier = (a: { stamp: number; dir: string; file: string }, b: { stamp: number; dir: string; file: string }) =>
+  a.stamp !== b.stamp ? a.stamp < b.stamp : a.dir !== b.dir ? a.dir < b.dir : a.file < b.file;
+// Among copies of one message, the fullest one: more output tokens, then more tokens overall.
+const fuller = (a: Turn, b: Turn) => a.o !== b.o ? a.o > b.o : a.i + a.r + a.w > b.i + b.r + b.w;
 
 /**
  * Token totals per project from Claude Code session files under `root`.
  * Asynchronous and streamed: a file is read in 64 KiB chunks and parsed one
  * line at a time, so memory stays flat and other requests keep running. Work
- * is bounded by file count, bytes, line length and a wall-clock budget, and
- * whatever is left over is counted in `skipped`, never dropped silently.
- * Directory entries that are symlinks are neither listed nor read; the root
- * path itself is resolved normally.
+ * is bounded by entries examined, file count, bytes, line length and a
+ * wall-clock budget; whatever is left over is counted in `skipped` and makes
+ * `complete` false, never dropped silently. Only `<project>/*.jsonl` is read.
+ * Directory entries that are symlinks are neither listed nor read, and each
+ * file is opened without following links; the root path itself is resolved
+ * normally.
+ *
+ * A turn is a message id plus request id. When it appears in several files
+ * (a resumed session), it is credited once, to the file where its timestamp is
+ * earliest (ties: directory name, then file name), so attribution does not
+ * depend on file times. Its token counts come from the copy with the most
+ * output tokens, since a streamed message is logged more than once.
  */
 export async function scanCosts(root: string, cutoff: number, now: number, limits = COSTS_LIMITS): Promise<CostsScan> {
   const deadline = Date.now() + limits.maxMillis;
   const skipped: CostsSkipped = { tooLarge: 0, unreadable: 0, overCap: 0, badTimestamp: 0, badValues: 0, longLines: 0, dedupeUntracked: 0 };
-  const files: { dir: string; path: string; mtime: number; size: number }[] = [];
+  const files: { dir: string; name: string; path: string; mtime: number; size: number }[] = [];
   let projects: import('node:fs').Dirent[] = [];
-  try { projects = await readdir(root, { withFileTypes: true }); } catch { /* no session directory: empty report */ }
-  let dirs = 0;
-  for (const project of projects) {
+  try { projects = await readdir(root, { withFileTypes: true }); } catch (error: any) { if (error?.code !== 'ENOENT') skipped.unreadable++; }
+  let examined = projects.length;
+  discovery: for (const project of projects) {
     if (!project.isDirectory()) continue;
-    if (dirs++ >= limits.maxDirs || files.length >= limits.maxCandidates || Date.now() > deadline) { skipped.overCap++; continue; }
+    if (examined >= limits.maxEntries || Date.now() > deadline) { skipped.overCap++; break; }
     let entries: import('node:fs').Dirent[];
     try { entries = await readdir(join(root, project.name), { withFileTypes: true }); } catch { skipped.unreadable++; continue; }
     for (const entry of entries) {
+      if (++examined > limits.maxEntries || ((examined & 255) === 0 && Date.now() > deadline)) { skipped.overCap++; break discovery; }
       if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
-      if (files.length >= limits.maxCandidates) { skipped.overCap++; continue; }
       const path = join(root, project.name, entry.name);
       try {
         const stat = await lstat(path);
         if (!stat.isFile() || (cutoff && stat.mtimeMs < cutoff)) continue;
         if (stat.size > limits.maxFileBytes) { skipped.tooLarge++; continue; }
-        files.push({ dir: project.name, path, mtime: stat.mtimeMs, size: stat.size });
+        files.push({ dir: project.name, name: entry.name, path, mtime: stat.mtimeMs, size: stat.size });
       } catch { skipped.unreadable++; }
     }
   }
-  files.sort((a, b) => b.mtime - a.mtime);
-  const agents = new Map<string, CostsAgent>();
-  const seen = new Set<string>();
+  // Newest first, so budgets and caps drop the stalest work; the directory cap counts only directories with a file in range.
+  files.sort((a, b) => b.mtime - a.mtime || (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : a.name < b.name ? -1 : 1));
+  const turns = new Map<string, Turn>();
+  const agents = new Map<string, CostsAgent & { files: Set<string> }>();
+  // Credits a turn straight into its project; used at the end for tracked turns and at once for untracked ones, so those are never held in memory.
+  const credit = (turn: Turn) => {
+    let agent = agents.get(turn.dir);
+    if (!agent) agents.set(turn.dir, agent = { name: costsLabel(turn.dir), sessions: 0, turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, lastActive: null, files: new Set() });
+    agent.files.add(turn.file); agent.turns++;
+    agent.inputTokens = add(agent.inputTokens, turn.i); agent.outputTokens = add(agent.outputTokens, turn.o);
+    agent.cacheReadTokens = add(agent.cacheReadTokens, turn.r); agent.cacheWriteTokens = add(agent.cacheWriteTokens, turn.w);
+    const iso = new Date(turn.stamp).toISOString();
+    if (!agent.lastActive || iso > agent.lastActive) agent.lastActive = iso;
+  };
+  const dirs = new Set<string>();
   let bytes = 0, scanned = 0;
   for (const file of files) {
+    if (!dirs.has(file.dir)) { if (dirs.size >= limits.maxDirs) { skipped.overCap++; continue; } dirs.add(file.dir); }
     if (scanned >= limits.maxFiles || bytes + file.size > limits.maxTotalBytes || Date.now() > deadline) { skipped.overCap++; continue; }
     scanned++; bytes += file.size;
-    let total: CostsAgent | undefined, active = false;
     const handle = (line: string) => {
       if (!line.includes('"usage"')) return;
       let record: any;
@@ -67,43 +92,24 @@ export async function scanCosts(root: string, cutoff: number, now: number, limit
       const stamp = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
       if (!Number.isFinite(stamp) || stamp < EARLIEST || stamp > now + 86_400_000) { skipped.badTimestamp++; return; }
       if (cutoff && stamp < cutoff) return;
-      const numbers = KEYS.map(key => costsField(usage, key));
       if (!KEYS.some(key => usage[key] !== undefined && usage[key] !== null)) return;
+      const numbers = KEYS.map(key => costsField(usage, key));
       if (numbers.some(value => value === null)) skipped.badValues++;
-      if (typeof record.message.id === 'string') {
-        const id = record.message.id + '/' + (typeof record.requestId === 'string' ? record.requestId : '');
-        if (seen.has(id)) return;
-        if (seen.size < limits.maxSeen) seen.add(id); else skipped.dedupeUntracked++;
-      }
-      total ??= agents.get(file.dir) ?? { name: costsLabel(file.dir), sessions: 0, turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, lastActive: null };
-      agents.set(file.dir, total);
-      if (!active) { active = true; total.sessions++; }
-      total.turns++;
-      total.inputTokens = add(total.inputTokens, numbers[0] ?? 0); total.outputTokens = add(total.outputTokens, numbers[1] ?? 0);
-      total.cacheReadTokens = add(total.cacheReadTokens, numbers[2] ?? 0); total.cacheWriteTokens = add(total.cacheWriteTokens, numbers[3] ?? 0);
-      const iso = new Date(stamp).toISOString();
-      if (!total.lastActive || iso > total.lastActive) total.lastActive = iso;
+      const turn: Turn = { dir: file.dir, file: file.name, stamp, i: numbers[0] ?? 0, o: numbers[1] ?? 0, r: numbers[2] ?? 0, w: numbers[3] ?? 0 };
+      if (typeof record.message.id !== 'string') { credit(turn); return; }
+      const id = record.message.id + '/' + (typeof record.requestId === 'string' ? record.requestId : '');
+      const held = turns.get(id);
+      if (held) {
+        if (fuller(turn, held)) { held.i = turn.i; held.o = turn.o; held.r = turn.r; held.w = turn.w; }
+        if (earlier(turn, held)) { held.dir = turn.dir; held.file = turn.file; held.stamp = turn.stamp; }
+      } else if (turns.size < limits.maxSeen) turns.set(id, turn);
+      else { skipped.dedupeUntracked++; credit(turn); }
     };
-    try {
-      let rest = '', dropping = false;
-      for await (const chunk of createReadStream(file.path, { encoding: 'utf8', highWaterMark: 64 << 10 }) as AsyncIterable<string>) {
-        let start = 0;
-        for (;;) {
-          const newline = chunk.indexOf('\n', start);
-          if (newline < 0) {
-            if (!dropping) { rest += chunk.slice(start); if (rest.length > limits.maxLineChars) { rest = ''; dropping = true; skipped.longLines++; } }
-            break;
-          }
-          if (dropping) dropping = false;
-          else if (rest.length + newline - start > limits.maxLineChars) skipped.longLines++;
-          else handle(rest + chunk.slice(start, newline));
-          rest = ''; start = newline + 1;
-        }
-        if (Date.now() > deadline) { skipped.overCap++; break; }
-      }
-      if (!dropping && rest) handle(rest);
-    } catch { skipped.unreadable++; }
+    const result = await readCostsFile(file.path, deadline, limits.maxLineChars, handle, () => { skipped.longLines++; });
+    if (result === 'unreadable') skipped.unreadable++; else if (result === 'timeout') skipped.overCap++;
   }
-  const complete = skipped.tooLarge === 0 && skipped.unreadable === 0 && skipped.overCap === 0;
-  return { agents: [...agents.values()].sort((a, b) => (b.lastActive ?? '').localeCompare(a.lastActive ?? '') || a.name.localeCompare(b.name)), skipped, complete };
+  for (const turn of turns.values()) credit(turn);
+  const list: CostsAgent[] = [...agents.values()].map(({ files: set, ...agent }) => ({ ...agent, sessions: set.size }));
+  const complete = skipped.tooLarge === 0 && skipped.unreadable === 0 && skipped.overCap === 0 && skipped.longLines === 0 && skipped.dedupeUntracked === 0;
+  return { agents: list.sort((a, b) => (b.lastActive ?? '').localeCompare(a.lastActive ?? '') || a.name.localeCompare(b.name)), skipped, complete };
 }

@@ -52,7 +52,7 @@ export async function serveAPI(request: Request, path: string, config: ServeConf
     case '/api/teams':
       await backend.sessions(signal);
       return backend.teamInventory();
-    case '/api/costs': return serveCosts(request, signal);
+    case '/api/costs': return serveCosts(request, signal, config.tokenFile);
     case '/api/feed': {
       if (request.method === 'POST') return serveFeedActivity(request, backend, signal);
       const limits = new URL(request.url).searchParams.getAll('limit');
