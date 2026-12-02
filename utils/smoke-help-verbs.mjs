@@ -68,8 +68,11 @@ process.exit(97);
   eq(readFileSync(log, 'utf8'), '["help-smoke-trap"]\n', 'fake herdr must record its argv');
   rmSync(log);
 
+  // `ticket` hands over to a shell script (bash, sed), so it alone also sees the system
+  // directories. The fake herdr stays first on PATH, so a call to herdr is still caught.
+  const shellEnv = { ...env, PATH: `${bin}:/usr/bin:/bin` };
   const run = (...args) => spawnSync(process.execPath, [entry, ...args], {
-    cwd: temporary, env, encoding: 'utf8', timeout: 10_000,
+    cwd: temporary, env: args[0] === 'ticket' ? shellEnv : env, encoding: 'utf8', timeout: 10_000,
   });
   const printedHelp = run('--help');
   ok(!existsSync(log), 'top-level --help must not call herdr');

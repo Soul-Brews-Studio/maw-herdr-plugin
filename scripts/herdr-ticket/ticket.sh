@@ -25,7 +25,12 @@ die() {
 }
 say() { [ "$JSON" = 1 ] || printf '%s\n' "$*"; }
 q() { printf '%q' "$1"; }
-usage() { sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+# Under `maw herdr ticket` (TICKET_ME set) the usage names that verb, not the script file.
+usage() {
+  local text; text=$(sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//')
+  [ -n "${TICKET_ME:-}" ] && text=${text//ticket.sh/$TICKET_ME}
+  printf '%s\n' "$text"
+}
 
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case "$cmd" in
