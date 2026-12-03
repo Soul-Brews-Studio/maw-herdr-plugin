@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `hey` and `peek` take `<machine>:<target>` (#138), replacing the gateway approach of #137. The machine is an enabled
+  label from `herdr machine list`, or a unique prefix up to a `-` (every match is asked; exactly one agent may match).
+  Local resolution runs first and wins; only a local miss whose part before the first `:` names a machine goes remote.
+  The agent is matched on pane id, title, title with `-oracle` added or removed, then the cwd's folder name, through
+  `herdr --machine <label> agent list|prompt|read` with argv arrays (the message is one argument). Replies are capped at
+  4 MiB, each call times out after 15 s, and titles, pane text and errors lose escape sequences, control and
+  bidi/zero-width characters. `--dry` runs only `machine list` and `agent list`. No listener, no token, `serve` untouched.
+  `utils/smoke-machine-target.mjs` (fake `herdr`).
+  Review fixes: no `--` before dash-leading text (herdr's `agent prompt` has no terminator; probed text is accepted as is, only
+  `--session`/`--remote` forms are refused, exit 2); pane ids and machine labels validated against
+  `[A-Za-z0-9_][A-Za-z0-9_.:-]*` (max 64), invalid agents counted not used; a prefix match refuses to send or read when a
+  sibling machine failed (exit 1, exact label offered); full copy-pasteable by-hand command (prompt text shown as
+  `"<message>"`); malformed agent lists give `machine <label>: unexpected agent list`; `clean()` also strips soft hyphen,
+  U+2028/9, tag characters, variation selectors and whole C1/ESC OSC/DCS/APC/PM strings (unterminated ones end at the
+  line); duplicate labels asked once; listings capped at 50 rows; a timed-out `herdr` is killed with its process group
+  (a child `ssh` survived before).
+
 ## 26.12.2-alpha.1412 — 2026-12-02
 
 - `tree`: the herdr layout as a tree (#127). `maw herdr tree [--session <s>] [--machine <label>] [--json]` draws
