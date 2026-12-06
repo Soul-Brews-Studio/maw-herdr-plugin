@@ -5,7 +5,9 @@ import { spawn } from 'node:child_process';
 import { basename } from 'node:path';
 
 export const MAX_BYTES = 4 * 1024 * 1024;
-export const TIMEOUT_MS = Number(process.env.MAW_HERDR_MACHINE_TIMEOUT_MS) > 0 ? Number(process.env.MAW_HERDR_MACHINE_TIMEOUT_MS) : 15_000;
+// the maw host waits 10 s for a backend answer, so in contract mode a machine lookup gives up after 8 s
+const DEFAULT_MS = process.env.MAW_BACKEND_CONTRACT === "1" ? 8_000 : 15_000;
+export const TIMEOUT_MS = Number(process.env.MAW_HERDR_MACHINE_TIMEOUT_MS) > 0 ? Number(process.env.MAW_HERDR_MACHINE_TIMEOUT_MS) : DEFAULT_MS;
 
 /** Drop escape sequences, controls and invisible/bidi characters. `keepLines` keeps \n and \t (pane text). */
 export function clean(value, keepLines = false) {

@@ -25,5 +25,16 @@
       "prefix": "/api/herdr",
       "health": "/health"
     }
+  },
+  "backend": {
+    "verbs": [
+      "ls",
+      "resolve",
+      "hey",
+      "peek",
+      "wake",
+      "kill",
+      "attach"
+    ]
   }
 }
