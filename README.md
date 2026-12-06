@@ -510,6 +510,21 @@ Config layering, worktree cleanup, teams inventory, and delivery-feed details
 are documented inline in `server/` and `src/serve/bun/` — read the source for
 exact field/limit contracts; this README stays a map, not the spec.
 
+## Backend contract
+
+`plugin.json` registers this plugin as a maw backend (`ls`, `resolve`, `hey`, `peek`, `wake`, `kill`, `attach`). When the
+maw host itself reads an answer it sets `MAW_BACKEND_CONTRACT=1`; only then:
+
+- `ls --json` and `ls --agents --json` print one JSON list, a row per agent pane:
+  `{id: "<session>/<pane>", name, session, pane, workspace, kind, status, cwd}`.
+- `resolve <target> --json` prints `{"matches": [...]}`, what `hey <target>` would deliver to: one row for a live local
+  pane, one per candidate when the target is ambiguous, `<machine>:<target>` rows `{id: "<machine>/<pane>", name, machine, pane}`,
+  and an empty list (exit 0) when there is nothing. A machine that cannot be asked exits non-zero with one line on stderr;
+  the machine lookup gives up after 8 s unless `MAW_HERDR_MACHINE_TIMEOUT_MS` is set. A missing target exits 2.
+- Every string from herdr is stripped of terminal control characters. Without the variable nothing changes.
+
+`utils/smoke-backend-contract.mjs` checks it against a fake `herdr`.
+
 ## Configuration
 
 Nothing is required: every verb works with no env set. These override the defaults.

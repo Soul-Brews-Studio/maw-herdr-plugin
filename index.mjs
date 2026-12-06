@@ -28,6 +28,7 @@ import { cmdLayout } from './src/cli/mod.cmdLayout.mjs';
 import { cmdWhoami } from './src/cli/mod.cmdWhoami.mjs';
 import { cmdTree } from './src/cli/mod.cmdTree.mjs';
 import { clean, herdrMachine, promptArgv, promptRefusal, readArgv, resolveMachineTarget, short } from './src/cli/mod.machineTarget.mjs';
+import { contractLs, contractMode, contractResolve } from './src/cli/mod.backendContract.mjs';
 import { cmdRestore } from './src/cli/mod.cmdRestore.mjs';
 import { cmdWork } from './src/cli/mod.cmdWork.mjs';
 import { cmdWt } from './src/cli/mod.cmdWt.mjs';
@@ -522,6 +523,8 @@ async function cmdLs(args) {
   const json = args.includes('--json');
   const path = args.includes('--path');
   const rest = args.filter(a => a !== '--json' && a !== '--path');
+  // the maw host reading a backend: one JSON list of agent rows, whatever --json means to a person
+  if (contractMode() && json && !path && (rest.length === 0 || (rest.length === 1 && rest[0] === '--agents'))) return contractLs({ roster });
   // A state is a word, not a flag: --resumable read as an unknown argument with no way
   // forward (#90). Name the spelling that works.
   const flagged = rest.find(a => a.startsWith('--') && [...STATES, 'restorable'].includes(a.slice(2)));
@@ -1426,6 +1429,7 @@ try {
   else if (command === 'hey') await cmdHey(args);
   else if (command === 'peek' || command === 'read') await cmdPeek(args);
   else if (command === 'federation' || command === 'fed') await cmdFederation(args);
+  else if (command === 'resolve' && contractMode() && args.includes('--json')) await contractResolve(args, { roster, UsageError });
   else if (command === 'resolve') await cmdResolve(args, { UsageError });
   else if (command === 'restart') await cmdRestart(args, { UsageError });
   else if (command === 'resume') await cmdResume(args, { UsageError });

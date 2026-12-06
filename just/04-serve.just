@@ -25,7 +25,9 @@ bun-check:
     MAW_HANDOVER_ENTRY="$output/index.js" bun utils/smoke-handover.mjs
     node utils/smoke-tree.mjs
     bun utils/smoke-machine-target.mjs
+    bun utils/smoke-backend-contract.mjs
     MAW_MACHINE_ENTRY="$output/index.js" bun utils/smoke-machine-target.mjs
+    MAW_CONTRACT_ENTRY="$output/index.js" bun utils/smoke-backend-contract.mjs
     bun utils/smoke-help-verbs.mjs
     MAW_HELP_ENTRY="$output/index.js" bun utils/smoke-help-verbs.mjs
     bun utils/smoke-scratch-repos.mjs

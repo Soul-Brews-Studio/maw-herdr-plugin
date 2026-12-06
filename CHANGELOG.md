@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Backend contract for the maw host (#68): `plugin.json` declares `backend.verbs` (`ls`, `resolve`, `hey`, `peek`, `wake`, `kill`,
+  `attach`). With `MAW_BACKEND_CONTRACT=1` only, `ls [--agents] --json` prints a list of `{id, name, ...}` agent rows and
+  `resolve <target> --json` prints `{"matches": [...]}` (empty and exit 0 for nothing, one row per candidate when ambiguous,
+  `<machine>:<target>` through `resolveMachineTarget` with an 8 s cap, non-zero when a machine cannot be asked, exit 2
+  without a target). Strings from herdr are cleaned. Output without the variable is unchanged.
+  `utils/smoke-backend-contract.mjs` (fake `herdr`).
 - `hey` and `peek` take `<machine>:<target>` (#138), replacing the gateway approach of #137. The machine is an enabled
   label from `herdr machine list`, or a unique prefix up to a `-` (every match is asked; exactly one agent may match).
   Local resolution runs first and wins; only a local miss whose part before the first `:` names a machine goes remote.
