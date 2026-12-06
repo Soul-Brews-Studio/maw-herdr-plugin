@@ -838,7 +838,8 @@ async function fedPost(path, body, timeout = 20_000) {
   return out;
 }
 
-async function fedGet(path, timeout = 5000) {
+// the maw host waits 10 s for a backend answer, so in contract mode the federation lookup is short
+async function fedGet(path, timeout = contractMode() ? 1500 : 5000) {
   const res = await fetch(`${FED_URL}${path}`, { signal: AbortSignal.timeout(timeout) });
   const body = await res.json();
   if (body?.error) throw new Error(body.error);
@@ -1429,7 +1430,7 @@ try {
   else if (command === 'hey') await cmdHey(args);
   else if (command === 'peek' || command === 'read') await cmdPeek(args);
   else if (command === 'federation' || command === 'fed') await cmdFederation(args);
-  else if (command === 'resolve' && contractMode() && args.includes('--json')) await contractResolve(args, { roster, UsageError });
+  else if (command === 'resolve' && contractMode() && args.includes('--json')) await contractResolve(args, { roster, UsageError, resolveFleetTarget });
   else if (command === 'resolve') await cmdResolve(args, { UsageError });
   else if (command === 'restart') await cmdRestart(args, { UsageError });
   else if (command === 'resume') await cmdResume(args, { UsageError });

@@ -27,11 +27,20 @@ export async function contractLs({ roster }) {
 }
 
 /** `resolve <target> --json`: what `hey <target>` would deliver to. Never acts. */
-export async function contractResolve(args, { roster, UsageError }) {
+export async function contractResolve(args, { roster, UsageError, resolveFleetTarget }) {
   const target = args.find(a => a !== '--json' && !a.startsWith('-'));
   if (!target) throw new UsageError('resolve needs a target: maw herdr resolve <target> --json');
   const out = matches => console.log(JSON.stringify({ matches }));
   const local = ({ id, name, session, pane, kind, status, cwd }) => ({ id, name, session, pane, kind, status, cwd });
+  // `hey` asks the federation first; resolveFleetTarget returns null when no node answers or the prefix is not a node,
+  // and hey then falls through to local resolution, so this does too.
+  const fleet = await resolveFleetTarget(target);
+  if (fleet) {
+    const pane = text(fleet.pane);
+    const row = { id: `${text(fleet.node)}/${pane}`, name: text(fleet.handle) || pane, node: text(fleet.node), pane };
+    if (fleet.via) row.via = text(fleet.via);
+    return out([row]);
+  }
   const all = await roster();
   try {
     out([local(agentRow(resolveAgent(all, target, 'hey')))]);

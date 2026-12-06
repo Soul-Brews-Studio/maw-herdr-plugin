@@ -2,7 +2,7 @@
 // No real herdr, no real machine, a temp HOME. Run: node utils/smoke-backend-contract.mjs   (MAW_CONTRACT_ENTRY overrides index.mjs)
 // SMOKE_KEEP_GOING=1 lists every failing check instead of stopping at the first.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -78,6 +78,28 @@ const one = out => { try { const v = JSON.parse(out); return out.trim() === out.
 // no escape, control, bidi or zero-width character anywhere on stdout
 const dirty = s => /[\x00-\x08\x0b-\x1f\x7f-\x9f‪-‮​-‏]/.test(s.replace(/\n$/, ''));
 
+// a fake federation node on loopback (own process: spawnSync blocks this one)
+const fed = spawn(process.execPath, ['-e', `
+const body = JSON.stringify({ node: 'hub1', members: [{ pane: 'wH:p1', handle: 'hubagent' }], peers: [{ name: 'peer1' }], peerMembers: { peer1: [{ pane: 'wP:p2', handle: 'peeragent' }] }, relayed: { peer1: { via: 'hub1' } } });
+const s = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response(body, { headers: { 'content-type': 'application/json' } }) });
+console.log(s.port);
+`], { stdio: ['ignore', 'pipe', 'inherit'] });
+const fedPort = await new Promise(res => fed.stdout.once('data', d => res(String(d).trim())));
+process.on('exit', () => fed.kill());
+const F = { ...C, HERDR_FED_URL: `http://127.0.0.1:${fedPort}` };
+let fr = maw(['resolve', 'peer1:peeragent', '--json'], F);
+ok(fr.code === 0 && fr.out === JSON.stringify({ matches: [{ id: 'peer1/wP:p2', name: 'peeragent', node: 'peer1', pane: 'wP:p2', via: 'hub1' }] }) + '\n', `fleet hit: ${fr.out} ${fr.err}`);
+fr = maw(['resolve', 'hub1:wH:p1', '--json'], F);
+ok(one(fr.out)?.matches?.[0]?.id === 'hub1/wH:p1' && one(fr.out).matches[0].name === 'hubagent' && !('via' in one(fr.out).matches[0]), `fleet hit on the node itself: ${fr.out}`);
+fr = maw(['resolve', 'unknownnode:x', '--json'], F);
+ok(fr.code === 0 && fr.out === '{"matches":[]}\n', `a prefix that is no node falls through to local: ${fr.out} ${fr.err}`);
+fr = maw(['resolve', 'neo', '--json'], F);
+ok(one(fr.out)?.matches?.[0]?.id === 's1/w1:p1', `a plain target never asks the federation: ${fr.out}`);
+// configured but nothing listening: hey falls through to local (and the machine fallback), so does resolve
+fr = maw(['resolve', 'boxc:solo', '--json'], { ...C, HERDR_FED_URL: 'http://127.0.0.1:9' });
+ok(fr.code === 0 && one(fr.out)?.matches?.[0]?.id === 'boxc/w9:p9', `federation unreachable falls through: ${fr.out} ${fr.err}`);
+ok(!dirty(fr.out) && !dirty(maw(['resolve', 'peer1:peeragent', '--json'], F).out), 'fleet rows carry no control characters');
+
 // ls: the contract shape
 for (const args of [['ls', '--json'], ['ls', '--agents', '--json']]) {
   const r = maw(args, C);
@@ -144,5 +166,7 @@ ok(!dirty(r.out) && one(r.out)?.matches?.[0]?.name === 'evilgnp.exe' && !r.out.i
 r = maw(['resolve', 'neo', '--json']);
 ok(!r.out.includes('"matches"'), `plain resolve --json keeps its own shape (no matches list): ${r.out.slice(0, 200)}`);
 
-if (failures.length) { console.log(failures.map(f => 'FAIL ' + f).join('\n')); console.log(`${failures.length} failing of ${checks}`); process.exit(1); }
+if (failures.length) { console.log(failures.map(f => 'FAIL ' + f).join('\n')); console.log(`${failures.length} failing of ${checks}`); fed.kill(); process.exit(1); }
 console.log(`PASS smoke-backend-contract (${checks} checks)`);
+fed.kill();
+process.exit(0);
