@@ -14,11 +14,14 @@ import { serveAPI } from './mod.serveAPI.ts';
 import { serveMCP } from './mod.serveMCP.ts';
 import { createPtySession } from './mod.createPtySession.ts';
 import { createSocketSession, type SocketData } from './mod.createSocketSession.ts';
+import { createPasskeys } from './mod.passkeys.ts';
 
 export async function runBunServe(args: string[]): Promise<number> {
   const config = readServeConfig(args);
   const tokenHash = createHash('sha256').update(config.token).digest();
   const tokenConfigured = config.token.length > 0;
+  // fingerprint / passkey unlock for the dashboards (mod.passkeys.ts); public keys next to the token file
+  const passkeys = createPasskeys(config.tokenFile ? config.tokenFile + '.passkeys.json' : undefined);
   config.token = '';
   const backend = createHerdrBackend(config.binary, config.wakeEngine, config.explicitWakeEngine);
   const shutdown = new AbortController();
@@ -90,7 +93,7 @@ export async function runBunServe(args: string[]): Promise<number> {
             return new Response(null, { status: 204, headers });
           }
         }
-        const allowed = path === '/api/auth/ws-ticket' || path === '/api/send' || path === '/api/wake' || path === '/api/worktrees/cleanup' ? ['POST'] : ['/api/asks', '/api/ui-state', '/api/feed'].includes(path) ? ['GET', 'POST'] : ['GET'];
+        const allowed = path === '/api/auth/ws-ticket' || path.startsWith('/api/auth/passkey/') || path === '/api/send' || path === '/api/wake' || path === '/api/worktrees/cleanup' ? ['POST'] : ['/api/asks', '/api/ui-state', '/api/feed'].includes(path) ? ['GET', 'POST'] : ['GET'];
         const methodError = () => { headers.set('Allow', allowed.join(', ')); return failure(405, 'method_not_allowed'); };
         let readOnly = false;
         if (path === '/ws' || path === '/ws/pty') {
@@ -131,8 +134,32 @@ export async function runBunServe(args: string[]): Promise<number> {
         const authorization = request.headers.get('authorization') || '';
         const tokenOk = tokenConfigured && authorization.startsWith('Bearer ')
           && timingSafeEqual(createHash('sha256').update(authorization.slice(7)).digest(), tokenHash);
+        // a passkey session (mps1_…) unlocks exactly what the token does, except adding passkeys
+        const sessionOk = !tokenOk && authorization.startsWith('Bearer ') && passkeys.session(authorization.slice(7));
         // --demo opens every write path for its window, exactly as a token would.
-        const authenticated = tokenOk || !!config.demoWrites;
+        const authenticated = tokenOk || sessionOk || !!config.demoWrites;
+        if (path.startsWith('/api/auth/passkey/')) {
+          const step = path.slice('/api/auth/passkey/'.length);
+          if (config.engine || !tokenConfigured) return failure(404, 'not_found');
+          if (!['login/options', 'login/verify', 'register/options', 'register/verify'].includes(step)) return failure(404, 'not_found');
+          if (request.method !== 'POST') return methodError();
+          if (!origin || request.url.includes('?')) return failure(400, 'passkey_request_invalid');
+          // only the operator token adds a passkey: a passkey session never mints another passkey
+          if (step.startsWith('register/') && !tokenOk) return failure(401, 'operator_token_required');
+          const body = step.endsWith('/verify') ? await readJSON(request, 32 << 10, signal) : null;
+          try {
+            if (step === 'login/options') return json(passkeys.loginOptions(origin));
+            if (step === 'register/options') return json(passkeys.registerOptions(origin));
+            if (step === 'register/verify') {
+              const agent = (request.headers.get('user-agent') || '').replace(/[^\w .;/()-]/g, '').slice(0, 48);
+              return json(passkeys.registerVerify(origin, body, `${new Date().toISOString().slice(0, 10)} ${agent}`), 200, 'passkey registered');
+            }
+            return json(passkeys.loginVerify(origin, body), 200, 'passkey login');
+          } catch (error) {
+            const e = error as Error & { status?: number };
+            return failure(e.status ?? (step.startsWith('login/') ? 401 : 400), String(e.message || 'passkey_failed').slice(0, 40));
+          }
+        }
         // /mcp carries reads and writes in one POST, so the per-tool rule lives in
         // serveMCP: reads follow the mode, writes always need the token. Host and
         // Origin were already checked above, exactly as for every other route.
