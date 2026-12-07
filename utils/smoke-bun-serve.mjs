@@ -88,7 +88,7 @@ const failure = join(temporary, 'failure');
 const fake = join(temporary, 'herdr');
 const target = 'bWFpbg/d0Q:4', shell = 'bWFpbg/d0Q:9';
 // Same protocol-22 roster and envelopes as server/backend_test.go.
-const sessions = [{ name: 'bWFpbg/d0Q', source: 'local', windows: [
+const sessions = [{ name: 'bWFpbg/d0Q', label: 'main/demo', source: 'local', windows: [
   { index: 4, name: 'codex', active: true, cwd: '/tmp', status: 'idle', agent: 'codex' },
   { index: 9, name: 'wD:p9', active: false, cwd: join(temporary,'home'), status: 'unknown' },
 ] }];

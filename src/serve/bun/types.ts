@@ -1,7 +1,8 @@
 import type { createFederation } from './mod.createFederation.ts';
 import type { createObservedFeed } from "./mod.createObservedFeed.ts";
 export interface Window { index: number; name: string; active: boolean; cwd?: string; status?: string; agent?: string }
-export interface Session { name: string; windows: Window[]; source: string }
+// name: an id the dashboards address (base64url of herdr session / workspace id); label: what a person reads
+export interface Session { name: string; label?: string; windows: Window[]; source: string }
 export interface Backend {
   federation: ReturnType<typeof createFederation>;
   teamInventory(): { teams: Array<Record<string, unknown>>; total: number };
