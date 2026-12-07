@@ -38,11 +38,12 @@ export async function readRoster(run: RunHerdr, signal: AbortSignal): Promise<Ro
     const spaces = new Map<string, Session>();
     const labels = new Map<string,string>();
     for (const item of snap.workspaces) {
-      const space = object(item), id = string(space.workspace_id);
+      const space = object(item), id = string(space.workspace_id), title = string(space.label).trim();
       labels.set(id,string(space.label));
       if (!id || spaces.has(id)) invalid("invalid or duplicate workspace");
       const name = Buffer.from(serverName).toString("base64url") + "/" + Buffer.from(id).toString("base64url");
-      spaces.set(id, { name, source: "local", windows: [] });
+      // the name stays an opaque id (herdr names may hold any character); the label is what a dashboard shows
+      spaces.set(id, { name, label: serverName + "/" + (title || id), source: "local", windows: [] });
     }
     const seenPanes = new Set<string>();
     for (const item of snap.panes) {
