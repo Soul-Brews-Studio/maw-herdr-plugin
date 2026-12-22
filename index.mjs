@@ -33,10 +33,11 @@ import { cmdRestore } from './src/cli/mod.cmdRestore.mjs';
 import { cmdWork } from './src/cli/mod.cmdWork.mjs';
 import { cmdWt } from './src/cli/mod.cmdWt.mjs';
 import { cmdHandover } from './src/cli/mod.cmdHandover.mjs';
+import { cmdMachine } from './src/cli/mod.cmdMachine.mjs';
 
 const execFileP = promisify(execFile);
 
-const HELP = `maw herdr <ls|list|a|attach|wake|work|wt|handover|hey|peek|read|resolve|restart|resume|restore|kill|close|join|here|break|back|layout|whoami|tree|watch|inbox|reply|audit|clean|sync|ticket|federation|fed|serve> [args]
+const HELP = `maw herdr <ls|list|a|attach|wake|work|wt|handover|hey|peek|read|resolve|restart|resume|restore|kill|close|join|here|break|back|layout|whoami|tree|machine|watch|inbox|reply|audit|clean|sync|ticket|federation|fed|serve> [args]
   ls [--json]                          workspaces, grouped machine → repo → worktree
   ls --path                            ...with each workspace's checkout path beneath it
   ls <running|open|resumable|cold>     every worktree in that state, open space or not
@@ -103,6 +104,12 @@ const HELP = `maw herdr <ls|list|a|attach|wake|work|wt|handover|hey|peek|read|re
   tree [--session <s>] [--machine <label>] [--json]
                                        the layout as a tree: session → workspace → its worktree;
                                        [*] working, [!] blocked (read-only)
+  machine [ls] [--json]                saved SSH machines, then parked ones (removed, kept in a save file)
+  machine park [<name>...] [--dry]     save the list, then remove every saved machine (or the named
+                                       ones) from this client; remote sessions keep running
+  machine restore [<name>...] [--dry]  add parked machines back (all, or the named ones)
+  machine a <name> [--dry]             one machine back in the sidebar, by any part of its label,
+                                       target or session; never runs herdr --remote
   watch [<target>] [--every] [--dry]   be told when that agent finishes: a note lands
                                        in this pane's inbox (from herdr's pushed events)
   watch --list [--all] [--json]        what this pane watches (--all: every pane's)
@@ -1441,6 +1448,7 @@ try {
   else if (command === 'break' || command === 'back') await cmdBreak(args, { UsageError, roster });
   else if (command === 'layout') await cmdLayout(args, { UsageError });
   else if (command === 'whoami') await cmdWhoami(args, { UsageError });
+  else if (command === 'machine') process.exitCode = await cmdMachine(args, { UsageError });
   else if (command === 'tree') await cmdTree(args, { UsageError, entry: fileURLToPath(import.meta.url) });
   else if (command === 'watch') await cmdWatch(args, { UsageError, entry: fileURLToPath(import.meta.url) });
   else if (command === 'inbox') await cmdInbox(args, { UsageError });

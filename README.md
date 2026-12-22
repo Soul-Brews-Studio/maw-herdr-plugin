@@ -57,6 +57,10 @@ maw herdr layout cols|rows|main # re-tile the tab you are in, keeping the panes'
 maw herdr whoami                # the pane this really runs in — HERDR_PANE_ID goes stale on a move
 maw herdr tree                  # the layout as a tree: session → workspace → its worktree ([*] working, [!] blocked)
 maw herdr tree --machine <label>   # the same for a saved SSH machine (herdr machine list)
+maw herdr machine               # saved SSH machines, then parked ones (alias: machine ls) [--json]
+maw herdr machine park          # save the list, then remove every saved machine from this client [<name>...] [--dry]
+maw herdr machine restore       # add parked machines back [<name>...] [--dry]
+maw herdr machine a <name>      # one machine back in the sidebar, by label, ssh host or any part of its name [--dry]
 maw herdr watch [<target>]      # be told when that agent finishes [--every] [--stop] [--list]
 maw herdr inbox                 # notes addressed to this pane (watch results, replies); read-only
 maw herdr reply <target> <text> # file an answer in that pane's inbox, signed by this pane
@@ -298,6 +302,26 @@ $ maw herdr peek neo-oracle
 scrollback. herdr's own default (`recent`) drives the pane's real mouse-scroll
 to fetch it, which is slow (13.8s vs ~0.1s, measured) and visibly hijacks the
 operator's terminal. `--lines` (default 40) only trims what's already in view.
+
+#### Parking saved machines
+
+```bash
+maw herdr machine                 # saved (in the sidebar) and parked (removed, kept in the save file)
+maw herdr machine park            # save the list, then `herdr machine remove` each one
+maw herdr machine a boxb          # only that one back in the sidebar
+maw herdr machine restore         # every parked machine back
+```
+
+A machine is this client's connection only, so parking never touches the remote sessions or their agents.
+`park` writes `~/.local/state/herdr-machine-park/<time>.json` first (`latest.json` points at the newest;
+`MAW_HERDR_MACHINE_DIR` moves the folder) and each save also keeps the machines parked earlier, so parking twice
+loses nothing. Names match the exact label first, then the ssh host, then any part of the label, target or session;
+`park` and `restore` take every match, `a` takes exactly one and otherwise lists the candidates as runnable lines
+(exit 2). `--dry` prints the plan and runs only `herdr machine list --json`.
+
+`machine a` adds the machine with `herdr machine add`, run with no terminal, so herdr cannot ask anything. It never
+runs `herdr --remote`: that attach can ask `restart the remote server now? [y/N]`, and a yes stops the remote server
+with every pane and agent in it.
 
 #### On another machine
 
