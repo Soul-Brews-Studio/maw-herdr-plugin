@@ -108,8 +108,9 @@ const HELP = `maw herdr <ls|list|a|attach|wake|work|wt|handover|hey|peek|read|re
   machine park [<name>...] [--dry]     save the list, then remove every saved machine (or the named
                                        ones) from this client; remote sessions keep running
   machine restore [<name>...] [--dry]  add parked machines back (all, or the named ones)
-  machine a <name> [--dry]             one machine back in the sidebar, by any part of its label,
-                                       target or session; never runs herdr --remote
+  machine a [<name>] [--dry]           one machine back in the sidebar, by any part of its label,
+                                       target or session (no name: pick from a list); never runs
+                                       herdr --remote
   watch [<target>] [--every] [--dry]   be told when that agent finishes: a note lands
                                        in this pane's inbox (from herdr's pushed events)
   watch --list [--all] [--json]        what this pane watches (--all: every pane's)

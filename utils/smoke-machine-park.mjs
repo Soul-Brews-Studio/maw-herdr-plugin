@@ -96,9 +96,25 @@ try {
   r = maw(['a', 'teamx']);
   ok(r.code === 2 && writes().length === 0 && r.err.includes('maw herdr machine a boxa-teamx') && r.err.includes('maw herdr machine a boxb-teamx'), `ambiguous: ${r.all}`);
   r = maw(['a', 'nosuch']);
-  ok(r.code === 2 && writes().length === 0 && r.err.includes('maw herdr machine ls'), `no match: ${r.all}`);
+  ok(r.code === 2 && writes().length === 0 && r.err.includes("nothing named 'nosuch'") && r.err.includes('maw herdr machine a boxc'), `no match: ${r.all}`);
   r = maw(['a']);
-  ok(r.code === 2 && writes().length === 0, `a without a name: ${r.all}`);
+  ok(r.code === 2 && writes().length === 0 && r.err.includes('4 machine(s) not in the sidebar') && r.err.includes('maw herdr machine a boxc'), `a without a name, no terminal: ${r.all}`);
+  ok(r.err.includes('boxa-teamx') && maw(['a', 'nosuch']).err.includes('maw herdr machine a boxa-teamy'), 'no match also lists what can come back');
+
+  // the picker: an answer picks, q cancels, junk is refused, --dry never asks; nothing is written unless picked
+  r = maw(['a'], { MAW_HERDR_PICK_ANSWER: 'q' });
+  ok(r.code === 1 && writes().length === 0 && r.err.includes('pick 1-4') && r.err.includes('cancelled'), `picker q: ${r.all}`);
+  r = maw(['a'], { MAW_HERDR_PICK_ANSWER: '9' });
+  ok(r.code === 2 && writes().length === 0 && r.err.includes('not a number from 1 to 4'), `picker junk: ${r.all}`);
+  r = maw(['a', '--dry'], { MAW_HERDR_PICK_ANSWER: '1' });
+  ok(r.code === 2 && writes().length === 0 && !r.err.includes('pick 1-'), `picker never runs with --dry: ${r.all}`);
+  r = maw(['a', 'teamx'], { MAW_HERDR_PICK_ANSWER: '1' });
+  ok(r.code === 0 && JSON.stringify(writes()) === JSON.stringify([['machine', 'add', 'user@host-a.example', '--label', 'boxa-teamx', '--remote-session', 'teamx']]), `picker over an ambiguous name: ${JSON.stringify(writes())} ${r.all}`);
+  r = maw(['a'], { MAW_HERDR_PICK_ANSWER: '3' });
+  ok(r.code === 0 && r.err.includes('3 machine(s) not in the sidebar') && JSON.stringify(writes()) === JSON.stringify([['machine', 'add', 'boxc', '--label', 'boxc']].map(a => [...a, '--remote-session', 'default'])), `picker with no name: ${JSON.stringify(writes())} ${r.all}`);
+  // start over so the rest of the run begins from "all four parked, boxc saved as disabled"
+  reset(START); maw(['park']);
+  ok(live().length === 0 && JSON.parse(readFileSync(join(state, 'latest.json'), 'utf8')).find(m => m.label === 'boxc').enabled === false, 'parked again');
 
   // a: the ssh host wins over a substring hit ("boxb" is also part of nothing else here; "host-a.example" is shared, so it stays ambiguous)
   r = maw(['a', 'host-a.example']);

@@ -9,15 +9,18 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, unlinkSync
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { clean, safeId } from './mod.machineTarget.mjs';
+import { pickCandidate } from './mod.pickCandidate.mjs';
+import { promptLine } from './mod.promptLine.mjs';
 
 export const HELP = `maw herdr machine <ls|park|restore|a> [args]
   machine [ls] [--json]                saved machines, then parked ones (removed, kept in the save file)
   machine park [<name>...] [--dry]     save the list, then remove every saved machine (or the named ones)
                                        from this client; remote sessions keep running
   machine restore [<name>...] [--dry]  add parked machines back (all, or the named ones)
-  machine a <name> [--dry]             one machine back in the sidebar, by label, ssh host, or any part of
-                                       its label, target or session; enables a disabled one
-  A <name> that fits several machines lists them and changes nothing. Saves are
+  machine a [<name>] [--dry]           one machine back in the sidebar, by label, ssh host, or any part of
+                                       its label, target or session; enables a disabled one. No name,
+                                       or a name that fits several: pick from a numbered list
+  Without a terminal the list is printed as runnable lines and nothing changes. Saves are
   ~/.local/state/herdr-machine-park/<time>.json (MAW_HERDR_MACHINE_DIR overrides the folder).
   herdr --remote is never run here: it can ask to restart the remote server, which closes its agents.`;
 
@@ -175,12 +178,34 @@ export async function cmdMachine(args, { UsageError = Error } = {}) {
   }
 
   if (sub === 'a' || sub === 'attach') {
-    if (words.length !== 1) throw new UsageError('machine a takes one name\n  maw herdr machine ls');
+    if (words.length > 1) throw new UsageError('machine a takes one name\n  maw herdr machine a');
     const all = [...now.good, ...parked];
-    const hits = pick(all, words[0]);
-    if (!hits.length) throw new UsageError(`machine a: nothing named '${clean(words[0])}'\n  maw herdr machine ls`);
-    if (hits.length > 1) {
-      throw new UsageError(`machine a: '${clean(words[0])}' fits ${hits.length} machines; pick one:\n${hits.map(m => `  maw herdr machine a ${m.label}   # ${m.target} ${m.session || 'default'}`).join('\n')}`);
+    const away = all.filter(m => !have.has(m.label) || !m.enabled);   // not in the sidebar now
+    const runnable = rows => rows.map(m => `  maw herdr machine a ${m.label}   # ${m.target} ${m.session || 'default'}`).join('\n');
+    let hits;
+    if (!words.length) {
+      if (!away.length) { console.log(all.length ? '  every machine is in the sidebar already\n  maw herdr machine ls' : '  no machines; add one: herdr machine add <ssh-target> --label <name>'); return 0; }
+      hits = away;
+    } else {
+      hits = pick(all, words[0]);
+      if (!hits.length) throw new UsageError(`machine a: nothing named '${clean(words[0])}'${away.length ? `; not in the sidebar now:\n${runnable(away)}` : '\n  maw herdr machine ls'}`);
+    }
+    if (hits.length > 1 || !words.length) {
+      // The picker runs only in a terminal (or with the smoke's answer), never with --dry: same rule as `maw herdr a`.
+      const seam = process.env.MAW_HERDR_PICK_ANSWER;
+      const what = words.length ? `'${clean(words[0])}' fits ${hits.length} machines` : `${hits.length} machine(s) not in the sidebar`;
+      if (dry || (seam === undefined && !(process.stdin.isTTY && process.stderr.isTTY))) {
+        throw new UsageError(`machine a: ${what}; pick one:\n${runnable(hits)}`);
+      }
+      console.error(`  ${what}:`);
+      hits.forEach((m, i) => console.error(`  ${String(i + 1).padStart(2)}  ${line(m)}`));
+      const question = `  pick 1-${hits.length} (q to cancel): `;
+      const got = seam !== undefined ? (console.error(`${question}${seam}`), { line: seam }) : await promptLine(question);
+      if (got.sigint) { console.error('\n  aborted — nothing was done.'); return 130; }
+      const choice = pickCandidate(hits, got.line ?? null);
+      if (choice.cancel) { console.error('  cancelled — nothing was done.'); return 1; }
+      if (choice.invalid !== undefined) throw new UsageError(`machine a: '${clean(choice.invalid)}' is not a number from 1 to ${hits.length}; nothing was done\n${runnable(hits)}`);
+      hits = [hits[choice.index]];
     }
     const m = hits[0];
     if (have.has(m.label)) {

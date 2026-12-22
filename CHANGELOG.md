@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `machine a` offers a pick list (#147). With no name it numbers every machine that is not in the sidebar (parked, or
+  saved but disabled); with a name that fits several, those. In a terminal it asks `pick 1-N (q to cancel)`; without
+  one, or with `--dry`, it prints runnable lines and exits 2. A name that fits nothing prints the same lines after the
+  error. `MAW_HERDR_PICK_ANSWER` drives the picker in `utils/smoke-machine-park.mjs`.
 - `machine`: list, park and restore this client's saved SSH machines (#144). `maw herdr machine [ls] [--json]` shows
   saved and parked machines; `machine park [<name>...]` saves `herdr machine list --json` to
   `~/.local/state/herdr-machine-park/<time>.json` (`latest.json`, `MAW_HERDR_MACHINE_DIR` overrides the folder) and
