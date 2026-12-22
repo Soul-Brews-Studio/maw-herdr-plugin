@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `machine`: several at once (#149). `park`, `restore` and `a` split names on commas (`a,b` is `a b`). `machine a`
+  takes several names: each must fit exactly one machine, and a name that fits none or several stops the run before
+  anything is added. The `a` picker takes several numbers (`1,3`, `1 3`) or `all`; an answer with any number out of
+  range is refused whole.
 - `machine a` offers a pick list (#147). With no name it numbers every machine that is not in the sidebar (parked, or
   saved but disabled); with a name that fits several, those. In a terminal it asks `pick 1-N (q to cancel)`; without
   one, or with `--dry`, it prints runnable lines and exits 2. A name that fits nothing prints the same lines after the

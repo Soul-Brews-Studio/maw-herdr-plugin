@@ -60,8 +60,8 @@ maw herdr tree --machine <label>   # the same for a saved SSH machine (herdr mac
 maw herdr machine               # saved SSH machines, then parked ones (alias: machine ls) [--json]
 maw herdr machine park          # save the list, then remove every saved machine from this client [<name>...] [--dry]
 maw herdr machine restore       # add parked machines back [<name>...] [--dry]
-maw herdr machine a [<name>]    # one machine back in the sidebar, by label, ssh host or any part of its name;
-                                #   no name, or several fit: pick from a numbered list [--dry]
+maw herdr machine a [<name>...] # machines back in the sidebar, by label, ssh host or any part of the name (a,b = a b);
+                                #   no name, or one that fits several: pick from a numbered list (1,3 or all) [--dry]
 maw herdr watch [<target>]      # be told when that agent finishes [--every] [--stop] [--list]
 maw herdr inbox                 # notes addressed to this pane (watch results, replies); read-only
 maw herdr reply <target> <text> # file an answer in that pane's inbox, signed by this pane
@@ -317,9 +317,10 @@ A machine is this client's connection only, so parking never touches the remote 
 `park` writes `~/.local/state/herdr-machine-park/<time>.json` first (`latest.json` points at the newest;
 `MAW_HERDR_MACHINE_DIR` moves the folder) and each save also keeps the machines parked earlier, so parking twice
 loses nothing. Names match the exact label first, then the ssh host, then any part of the label, target or session;
-`park` and `restore` take every match. `a` takes exactly one: with no name, or a name that fits several, it shows a
-numbered list and asks `pick 1-N (q to cancel)` in a terminal, and prints the candidates as runnable lines (exit 2)
-without one. `--dry` prints the plan and runs only `herdr machine list --json`.
+`park` and `restore` take every match. `a` with no name, or one name that fits several, shows a numbered list and asks
+for one or several numbers (`3`, `1,3`, `all`, `q` to cancel) in a terminal, and prints the candidates as runnable lines
+(exit 2) without one. `a` with several names needs each to fit exactly one machine, and adds nothing when one does not.
+Names may be joined with commas everywhere: `a,b` is `a b`. `--dry` prints the plan and runs only `herdr machine list --json`.
 
 `machine a` adds the machine with `herdr machine add`, run with no terminal, so herdr cannot ask anything. It never
 runs `herdr --remote`: that attach can ask `restart the remote server now? [y/N]`, and a yes stops the remote server
