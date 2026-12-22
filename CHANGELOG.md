@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `machine`: list, park and restore this client's saved SSH machines (#144). `maw herdr machine [ls] [--json]` shows
+  saved and parked machines; `machine park [<name>...]` saves `herdr machine list --json` to
+  `~/.local/state/herdr-machine-park/<time>.json` (`latest.json`, `MAW_HERDR_MACHINE_DIR` overrides the folder) and
+  removes each machine; `machine restore [<name>...]` adds parked ones back with `herdr machine add <target> --label
+  <label> --remote-session <session>` and disables again what was saved disabled; `machine a <name>` brings one back
+  by exact label, ssh host or any part of label/target/session, enables a disabled one, and lists the candidates
+  (exit 2) when several fit. Every verb takes `--dry`. A save also keeps machines parked earlier. Rows whose label,
+  id, session or target is not safe for argv are left out and counted. herdr runs with no terminal on stdin and
+  `herdr --remote` is never run, because that attach can ask to restart the remote server, which closes its agents.
+  The folder and format are those of the older `herdr-machine-park` script. `utils/smoke-machine-park.mjs` (fake `herdr`).
 - Backend contract for the maw host (#68): `plugin.json` declares `backend.verbs` (`ls`, `resolve`, `hey`, `peek`, `wake`, `kill`,
   `attach`). With `MAW_BACKEND_CONTRACT=1` only, `ls [--agents] --json` prints a list of `{id, name, ...}` agent rows and
   `resolve <target> --json` prints `{"matches": [...]}` (empty and exit 0 for nothing, one row per candidate when ambiguous,
