@@ -105,13 +105,36 @@ try {
   r = maw(['a'], { MAW_HERDR_PICK_ANSWER: 'q' });
   ok(r.code === 1 && writes().length === 0 && r.err.includes('pick 1-4') && r.err.includes('cancelled'), `picker q: ${r.all}`);
   r = maw(['a'], { MAW_HERDR_PICK_ANSWER: '9' });
-  ok(r.code === 2 && writes().length === 0 && r.err.includes('not a number from 1 to 4'), `picker junk: ${r.all}`);
+  ok(r.code === 2 && writes().length === 0 && r.err.includes('is not numbers from 1 to 4'), `picker junk: ${r.all}`);
   r = maw(['a', '--dry'], { MAW_HERDR_PICK_ANSWER: '1' });
   ok(r.code === 2 && writes().length === 0 && !r.err.includes('pick 1-'), `picker never runs with --dry: ${r.all}`);
   r = maw(['a', 'teamx'], { MAW_HERDR_PICK_ANSWER: '1' });
   ok(r.code === 0 && JSON.stringify(writes()) === JSON.stringify([['machine', 'add', 'user@host-a.example', '--label', 'boxa-teamx', '--remote-session', 'teamx']]), `picker over an ambiguous name: ${JSON.stringify(writes())} ${r.all}`);
   r = maw(['a'], { MAW_HERDR_PICK_ANSWER: '3' });
   ok(r.code === 0 && r.err.includes('3 machine(s) not in the sidebar') && JSON.stringify(writes()) === JSON.stringify([['machine', 'add', 'boxc', '--label', 'boxc']].map(a => [...a, '--remote-session', 'default'])), `picker with no name: ${JSON.stringify(writes())} ${r.all}`);
+  // several at once (#149): picker numbers, comma names, and all-or-nothing when one name is wrong
+  reset(START); maw(['park']);
+  r = maw(['a'], { MAW_HERDR_PICK_ANSWER: '1, 3' });
+  ok(r.code === 0 && JSON.stringify(writes().map(w => w[4])) === JSON.stringify(['boxa-teamx', 'boxb-teamx']), `picker 1,3: ${JSON.stringify(writes())} ${r.all}`);
+  r = maw(['a'], { MAW_HERDR_PICK_ANSWER: 'all' });
+  ok(r.code === 0 && JSON.stringify(writes().map(w => w[4])) === JSON.stringify(['boxa-teamy', 'boxc']) && live().length === 4, `picker all takes what is left: ${JSON.stringify(writes())} ${r.all}`);
+  reset(START); maw(['park']);
+  r = maw(['a'], { MAW_HERDR_PICK_ANSWER: '1,9' });
+  ok(r.code === 2 && writes().length === 0 && r.err.includes('nothing was done'), `picker 1,9 refused whole: ${r.all}`);
+  r = maw(['a', 'boxb,boxc']);
+  ok(r.code === 0 && JSON.stringify(writes().map(w => w[4])) === JSON.stringify(['boxb-teamx', 'boxc']), `a with comma names: ${JSON.stringify(writes())} ${r.all}`);
+  reset(START); maw(['park']);
+  r = maw(['a', 'boxb', 'teamy', '--dry']);
+  ok(r.code === 0 && writes().length === 0 && r.out.split('would add').length === 3, `a with two names --dry: ${r.all}`);
+  r = maw(['a', 'boxb,nosuch']);
+  ok(r.code === 2 && writes().length === 0 && r.err.includes("nothing named 'nosuch'"), `one wrong name adds nothing: ${r.all}`);
+  r = maw(['a', 'boxb,boxa']);
+  ok(r.code === 2 && writes().length === 0 && r.err.includes("'boxa' fits 2 machines"), `one ambiguous name adds nothing: ${r.all}`);
+  r = maw(['restore', 'boxb,teamy']);
+  ok(r.code === 0 && JSON.stringify(writes().map(w => w[4])) === JSON.stringify(['boxb-teamx', 'boxa-teamy']), `restore with comma names: ${JSON.stringify(writes())}`);
+  r = maw(['park', 'boxb,teamy', '--dry']);
+  ok(r.code === 0 && writes().length === 0 && r.out.split('would remove').length === 3, `park with comma names: ${r.all}`);
+
   // start over so the rest of the run begins from "all four parked, boxc saved as disabled"
   reset(START); maw(['park']);
   ok(live().length === 0 && JSON.parse(readFileSync(join(state, 'latest.json'), 'utf8')).find(m => m.label === 'boxc').enabled === false, 'parked again');

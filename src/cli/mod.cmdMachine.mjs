@@ -9,7 +9,6 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, unlinkSync
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { clean, safeId } from './mod.machineTarget.mjs';
-import { pickCandidate } from './mod.pickCandidate.mjs';
 import { promptLine } from './mod.promptLine.mjs';
 
 export const HELP = `maw herdr machine <ls|park|restore|a> [args]
@@ -17,9 +16,11 @@ export const HELP = `maw herdr machine <ls|park|restore|a> [args]
   machine park [<name>...] [--dry]     save the list, then remove every saved machine (or the named ones)
                                        from this client; remote sessions keep running
   machine restore [<name>...] [--dry]  add parked machines back (all, or the named ones)
-  machine a [<name>] [--dry]           one machine back in the sidebar, by label, ssh host, or any part of
-                                       its label, target or session; enables a disabled one. No name,
-                                       or a name that fits several: pick from a numbered list
+  machine a [<name>...] [--dry]        machines back in the sidebar, by label, ssh host, or any part of
+                                       the label, target or session; enables a disabled one. No name,
+                                       or one name that fits several: pick from a numbered list
+                                       (1,3 or all). Several names: each must fit exactly one
+  Names may be joined with commas: a,b is the same as a b.
   Without a terminal the list is printed as runnable lines and nothing changes. Saves are
   ~/.local/state/herdr-machine-park/<time>.json (MAW_HERDR_MACHINE_DIR overrides the folder).
   herdr --remote is never run here: it can ask to restart the remote server, which closes its agents.`;
@@ -110,6 +111,18 @@ function pickAll(rows, words, verb, UsageError) {
   return [...out.values()];
 }
 
+/** What was typed at the picker: one or several numbers from 1 to `count` (`1,3` or `1 3`), or `all`.
+ *  → { indexes } (zero-based, in the typed order, no repeats) | { cancel: true } | { invalid: text } */
+export function pickMany(count, answer) {
+  if (answer == null) return { cancel: true };
+  const text = String(answer).trim();
+  if (text === '' || /^(q|quit)$/i.test(text)) return { cancel: true };
+  if (/^all$/i.test(text)) return { indexes: Array.from({ length: count }, (_, i) => i) };
+  const parts = text.split(/[\s,]+/).filter(Boolean);
+  if (!parts.every(t => /^[0-9]{1,4}$/.test(t) && Number(t) >= 1 && Number(t) <= count)) return { invalid: text };
+  return { indexes: [...new Set(parts.map(t => Number(t) - 1))] };
+}
+
 function addBack(m) {
   const argv = ['machine', 'add', m.target, '--label', m.label, ...(m.session ? ['--remote-session', m.session] : [])];
   const r = herdr(argv, ADD_MS);
@@ -120,8 +133,9 @@ function addBack(m) {
 export async function cmdMachine(args, { UsageError = Error } = {}) {
   if (args.includes('--help') || args.includes('-h')) { console.log(HELP); return 0; }
   const flags = new Set(args.filter(a => a.startsWith('--')));
-  const words = args.filter(a => !a.startsWith('--'));
-  const sub = words.shift() ?? 'ls';
+  const plain = args.filter(a => !a.startsWith('--'));
+  const sub = plain.shift() ?? 'ls';
+  const words = plain.flatMap(a => a.split(',')).filter(Boolean);   // `a,b` and `a b` mean the same
   for (const f of flags) if (!['--json', '--dry', '--dry-run'].includes(f)) throw new UsageError(`machine: unknown flag ${clean(f)}\n  maw herdr machine --help`);
   const dry = flags.has('--dry') || flags.has('--dry-run');
 
@@ -178,47 +192,64 @@ export async function cmdMachine(args, { UsageError = Error } = {}) {
   }
 
   if (sub === 'a' || sub === 'attach') {
-    if (words.length > 1) throw new UsageError('machine a takes one name\n  maw herdr machine a');
     const all = [...now.good, ...parked];
     const away = all.filter(m => !have.has(m.label) || !m.enabled);   // not in the sidebar now
     const runnable = rows => rows.map(m => `  maw herdr machine a ${m.label}   # ${m.target} ${m.session || 'default'}`).join('\n');
-    let hits;
-    if (!words.length) {
-      if (!away.length) { console.log(all.length ? '  every machine is in the sidebar already\n  maw herdr machine ls' : '  no machines; add one: herdr machine add <ssh-target> --label <name>'); return 0; }
-      hits = away;
-    } else {
-      hits = pick(all, words[0]);
-      if (!hits.length) throw new UsageError(`machine a: nothing named '${clean(words[0])}'${away.length ? `; not in the sidebar now:\n${runnable(away)}` : '\n  maw herdr machine ls'}`);
-    }
-    if (hits.length > 1 || !words.length) {
-      // The picker runs only in a terminal (or with the smoke's answer), never with --dry: same rule as `maw herdr a`.
-      const seam = process.env.MAW_HERDR_PICK_ANSWER;
-      const what = words.length ? `'${clean(words[0])}' fits ${hits.length} machines` : `${hits.length} machine(s) not in the sidebar`;
-      if (dry || (seam === undefined && !(process.stdin.isTTY && process.stderr.isTTY))) {
-        throw new UsageError(`machine a: ${what}; pick one:\n${runnable(hits)}`);
+    let chosen;
+    if (words.length > 1) {
+      // Several names: each must fit exactly one machine, and all are checked before anything is added.
+      const byLabel = new Map();
+      for (const word of words) {
+        const fit = pick(all, word);
+        if (!fit.length) throw new UsageError(`machine a: nothing named '${clean(word)}'; nothing was done${away.length ? `; not in the sidebar now:\n${runnable(away)}` : '\n  maw herdr machine ls'}`);
+        if (fit.length > 1) throw new UsageError(`machine a: '${clean(word)}' fits ${fit.length} machines; nothing was done; name one:\n${runnable(fit)}`);
+        byLabel.set(fit[0].label, fit[0]);
       }
-      console.error(`  ${what}:`);
-      hits.forEach((m, i) => console.error(`  ${String(i + 1).padStart(2)}  ${line(m)}`));
-      const question = `  pick 1-${hits.length} (q to cancel): `;
-      const got = seam !== undefined ? (console.error(`${question}${seam}`), { line: seam }) : await promptLine(question);
-      if (got.sigint) { console.error('\n  aborted — nothing was done.'); return 130; }
-      const choice = pickCandidate(hits, got.line ?? null);
-      if (choice.cancel) { console.error('  cancelled — nothing was done.'); return 1; }
-      if (choice.invalid !== undefined) throw new UsageError(`machine a: '${clean(choice.invalid)}' is not a number from 1 to ${hits.length}; nothing was done\n${runnable(hits)}`);
-      hits = [hits[choice.index]];
+      chosen = [...byLabel.values()];
+    } else {
+      let hits;
+      if (!words.length) {
+        if (!away.length) { console.log(all.length ? '  every machine is in the sidebar already\n  maw herdr machine ls' : '  no machines; add one: herdr machine add <ssh-target> --label <name>'); return 0; }
+        hits = away;
+      } else {
+        hits = pick(all, words[0]);
+        if (!hits.length) throw new UsageError(`machine a: nothing named '${clean(words[0])}'${away.length ? `; not in the sidebar now:\n${runnable(away)}` : '\n  maw herdr machine ls'}`);
+      }
+      if (hits.length > 1 || !words.length) {
+        // The picker runs only in a terminal (or with the smoke's answer), never with --dry: same rule as `maw herdr a`.
+        const seam = process.env.MAW_HERDR_PICK_ANSWER;
+        const what = words.length ? `'${clean(words[0])}' fits ${hits.length} machines` : `${hits.length} machine(s) not in the sidebar`;
+        if (dry || (seam === undefined && !(process.stdin.isTTY && process.stderr.isTTY))) {
+          throw new UsageError(`machine a: ${what}; pick one:\n${runnable(hits)}`);
+        }
+        console.error(`  ${what}:`);
+        hits.forEach((m, i) => console.error(`  ${String(i + 1).padStart(2)}  ${line(m)}`));
+        const question = `  pick 1-${hits.length}, several as 1,3 or all (q to cancel): `;
+        const got = seam !== undefined ? (console.error(`${question}${seam}`), { line: seam }) : await promptLine(question);
+        if (got.sigint) { console.error('\n  aborted — nothing was done.'); return 130; }
+        const choice = pickMany(hits.length, got.line ?? null);
+        if (choice.cancel) { console.error('  cancelled — nothing was done.'); return 1; }
+        if (choice.invalid !== undefined) throw new UsageError(`machine a: '${clean(choice.invalid)}' is not numbers from 1 to ${hits.length}; nothing was done\n${runnable(hits)}`);
+        hits = choice.indexes.map(n => hits[n]);
+      }
+      chosen = hits;
     }
-    const m = hits[0];
-    if (have.has(m.label)) {
-      if (m.enabled) { console.log(`  already in the sidebar: ${m.label} (${m.target} ${m.session || 'default'})`); return 0; }
-      if (dry) { console.log(`  would enable  ${line(m)}`); return 0; }
-      const r = herdr(['machine', 'enable', m.id ?? m.label]);
-      console.log(r.ok ? `  enabled ${m.label}; it is in the sidebar` : `  FAILED ${m.label}: ${r.out}\n    by hand: herdr machine enable ${m.id ?? m.label}`);
-      return r.ok ? 0 : 1;
+    let bad = 0;
+    for (const m of chosen) {
+      if (have.has(m.label)) {
+        if (m.enabled) { console.log(`  already in the sidebar: ${m.label} (${m.target} ${m.session || 'default'})`); continue; }
+        if (dry) { console.log(`  would enable  ${line(m)}`); continue; }
+        const r = herdr(['machine', 'enable', m.id ?? m.label]);
+        console.log(r.ok ? `  enabled ${m.label}; it is in the sidebar` : `  FAILED ${m.label}: ${r.out}\n    by hand: herdr machine enable ${m.id ?? m.label}`);
+        bad += !r.ok;
+        continue;
+      }
+      if (dry) { console.log(`  would add  ${line(m)}`); continue; }
+      const r = addBack({ ...m, enabled: true });
+      console.log(r.ok ? `  added ${m.label} (${m.target} ${m.session || 'default'}); it is in the sidebar` : `  FAILED ${m.label}: ${r.out}\n    by hand: herdr ${r.argv.join(' ')}`);
+      bad += !r.ok;
     }
-    if (dry) { console.log(`  would add  ${line(m)}`); return 0; }
-    const r = addBack({ ...m, enabled: true });
-    console.log(r.ok ? `  added ${m.label} (${m.target} ${m.session || 'default'}); it is in the sidebar` : `  FAILED ${m.label}: ${r.out}\n    by hand: herdr ${r.argv.join(' ')}`);
-    return r.ok ? 0 : 1;
+    return bad ? 1 : 0;
   }
 
   throw new UsageError(`machine: unknown subcommand ${clean(sub)}\n  maw herdr machine --help`);
