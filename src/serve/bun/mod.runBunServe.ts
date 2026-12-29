@@ -273,6 +273,8 @@ export async function runBunServe(args: string[]): Promise<number> {
     const stop = async () => {
       if (shutdown.signal.aborted) return;
       shutdown.abort(); tickets.clear();
+      // Told to stop means gone: whatever still holds the process after 5 s (its children were killed above) goes with it.
+      setTimeout(() => { console.error('maw herdr serve: something still held the server 5 s after it was told to stop; it ends now.'); process.exit(0); }, 5000).unref();
       for (const socket of sockets) { socket.data.session?.close(); socket.close(1001, 'server shutting down'); }
       let force: ReturnType<typeof setTimeout> | undefined;
       const forced = new Promise<void>(done => {

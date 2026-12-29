@@ -28,6 +28,7 @@ export function createHerdrBackend(binary: string, wakeEngine = "codex", explici
   const waiters: Array<() => void> = [];
   let wakeTail: Promise<void> = Promise.resolve();
   let dashboardSnapshot: Promise<Session[]> | undefined;
+  let looking: Promise<void> | undefined;
   let active = 0, terminals = 0, waking = 0;
   const run: RunHerdr = (args, signal) => runHerdr(binary || "herdr", args, signal);
   const sense = createRosterSense(run), more = createMoreComputers(moreCommand);
@@ -88,7 +89,10 @@ export function createHerdrBackend(binary: string, wakeEngine = "codex", explici
         const asked = more.refresh(shutdown.signal);
         if (asked) { pending.add(asked); void asked.finally(() => pending.delete(asked)); }
         const roster = await readRoster(run, s);
-        await sense(roster, s);
+        const looks = sense(roster);
+        // One round at a time; what a round did not reach stays due and comes with the next roster.
+        if (looks.length) looking ??= operation(async s => { for (const look of looks) await look(s); })
+          .catch(() => { /* cut short: the rest is still due */ }).finally(() => { looking = undefined; });
         const sessions = [...roster.sessions, ...more.sessions()];
         nameApart(sessions);
         return sessions;

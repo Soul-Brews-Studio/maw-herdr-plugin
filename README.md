@@ -496,6 +496,56 @@ the box, a blocked agent, or a pane that changed under the request is refused
 with `409` and a `hint` holding the herdr command that shows why. If the
 input box cannot be read first, nothing is typed (`503`).
 
+### Who is who, who waits, since when
+
+`/api/sessions`, `/api/agents` and the `sessions` frame of `/ws` carry, for each agent:
+
+| Field | Meaning |
+|---|---|
+| `name` | the agent's own name in herdr, else the pane's label, else the repository. A second one of the same name carries its topic (`tide-oracle · Water level`) or a number, because a page may find agents by name |
+| `status` | herdr's word, except that a stopped agent showing a question with boxes to tick is `blocked`; herdr calls that `done` |
+| `topic`, `id` | what it is about (its terminal title), the id of its conversation |
+| `since` | epoch seconds of the last change of state; absent when this server did not see it happen |
+| `host`, `source`, `readOnly` | on the session (and in the rows of `/api/agents`), only for another computer (`--more`) |
+
+All but `name` and `status` are optional. A `blocked` agent reaches the feed as a `Notification` that ends in
+`waiting for your input`, and a page that opens later is told again about everyone who still waits. Words sent to an
+agent that waits are refused (`target_blocked`) over HTTP and `/ws`, with the Enter that follows them; a single key is
+let through, because that is how a person answers. Nothing runs while no page is open.
+
+### Other computers, only to look at (`--more`)
+
+`--more "desk list"` names a command that prints the sessions of the other computers. It is split at spaces (no shell
+reads it), runs at most every 5 s and only while a page asks. Rows of the computer with `"here": true` are skipped:
+
+```json
+{"computers":[{"name":"attic","here":false,"answers":true,"teams":[{"account":"you","name":"default",
+  "sessions":[{"id":"…","oracle":"Quill","state":"working","about":"Two pumps, one switch"}]}]}]}
+```
+
+`state` is `waiting`, `working`, `finished` or `free`. These sessions are in the list to look at and nowhere else:
+captures, send, wake and worktree cleanup only know this computer. A list that fails is dropped after 30 s.
+
+### A door for a tablet (`--allow-host`, `--allow-login`)
+
+The server keeps listening on loopback. `tailscale serve` stands in front of it, and the server answers to that one
+name, for the logins you name, and still asks for the key:
+
+```bash
+tailscale serve --bg --https=8443 http://127.0.0.1:3457
+maw herdr serve --token-file ~/.maw-herdr-token --listen 127.0.0.1:3457 \
+  --allow-host "$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")'):8443" --allow-login "$(tailscale status --json | jq -r '.User[(.Self.UserID|tostring)].LoginName')"
+```
+
+`tailscale serve` puts the login into `Tailscale-User-Login` and drops one that a client sends. A tagged device and
+anything through a funnel has none and is refused. Either flag without the other is an error, and so is either one
+without a key.
+
+A link never carries the key. `POST /api/auth/pass {"to":"https://god.buildwithoracle.com"}` with the key (or a
+session) answers a `pass` and a `link` with it: for that page only, once, within five minutes. The page turns it into a
+session with `POST /api/auth/pass/use {"pass":"…"}`. Such a session lasts 12 hours at most, cannot add a passkey, and
+passes it makes end with it.
+
 ### MCP at `/mcp` (`--mcp`)
 
 `maw herdr serve --mcp` mounts an MCP endpoint (Streamable HTTP, JSON-RPC 2.0,
