@@ -74,6 +74,8 @@ import { createServer } from 'node:net';
     await waitFor(()=>frames.slice(start).some(frame=>frame.type==='feed'));
     const statusFrames = frames.slice(start);
     assert.ok(statusFrames.find(frame=>frame.type==='feed').time - statusFrames.find(frame=>frame.type==='sessions').time < 500, 'status-only changes do not wait an extra poll');
+    const churn = frames.length; let turn = 0; const renaming = setInterval(() => { names = [names[0], 'topic ' + ++turn]; statuses = [turn % 2 ? 'working' : 'idle', 'idle']; }, 300);
+    try { await waitFor(()=>frames.slice(churn).some(frame=>frame.type==='feed' && frame.event.oracle===names[0])); } finally { clearInterval(renaming); }
     console.log('PASS observed feed: swapped/renamed identities defer events; status-only transitions remain immediate');
   } finally { session.close(); }
 }

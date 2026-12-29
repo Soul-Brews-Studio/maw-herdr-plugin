@@ -7,7 +7,7 @@ export interface SocketData { controller: AbortController; path?: string; readOn
 export function createSocketSession(ws: ServerWebSocket<SocketData>, backend: Backend) {
   const signal = ws.data.controller.signal;
   let stopped = false, pending = 0, lastSessions = '', selected = '', lastContent = '', haveContent = false;
-  let feedCursor = 0, feedInitialized = false, lastIdentity = '';
+  let feedCursor = 0, feedInitialized = false, waited = false, lastIdentity = '';
   let available = new Set<string>();
   // Other computers: a page may choose one, but herdr here cannot read it, so it gets a line of words instead.
   let elsewhere = new Map<string, string>();
@@ -45,7 +45,10 @@ export function createSocketSession(ws: ServerWebSocket<SocketData>, backend: Ba
       try { if (!write({ type: 'teams', teams: backend.teamInventory().teams })) return false; }
       catch { if (!error('teams_unavailable')) return false; }
     }
-    if (force || identityChanged) return true;
+    // Once, not for ever: a name may carry a topic, and somebody whose topic keeps changing must not silence the rest.
+    const wait = force || (identityChanged && !waited);
+    waited = wait && !force;
+    if (wait) return true;
     if (!feedInitialized) {
       const history = backend.observedFeed.read();
       feedCursor = history.cursor;
