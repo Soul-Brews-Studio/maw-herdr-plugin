@@ -45,7 +45,8 @@ export function createObservedFeed() {
             continue;
           }
           const waits = window.status === "blocked";
-          const event: Event = { timestamp: new Date(now).toISOString(), ts: now, oracle: window.name, project: session.name, sessionId: "", host: session.host ?? "local", event: window.status === "working" ? "PreToolUse" : waits ? "Notification" : "Stop", source: "herdr-agent-status", observedState: window.status!, target, message: waits ? `${window.topic ? window.topic + ": " : ""}waiting for your input` : `Herdr observed ${window.status}; status projection, not a tool hook` };
+          // God shows the longer of this message and the Stop before it, so a question has to be the longer one.
+          const event: Event = { timestamp: new Date(now).toISOString(), ts: now, oracle: window.name, project: session.name, sessionId: "", host: session.host ?? "local", event: window.status === "working" ? "PreToolUse" : waits ? "Notification" : "Stop", source: "herdr-agent-status", observedState: window.status!, target, message: waits ? `${window.topic ? window.topic + ": " : ""}it stopped with a question and is waiting for your input` : `Herdr observed ${window.status}; status projection, not a tool hook` };
           events.push({ id: ++sequence, event });
           next.set(target, { status: window.status!, name: window.name, emitted: now, ...(waits ? { waits: event } : {}) });
         } else next.set(target, previous);

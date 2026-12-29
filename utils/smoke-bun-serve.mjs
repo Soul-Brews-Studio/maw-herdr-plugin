@@ -26,11 +26,13 @@ import { createServer } from 'node:net';
   assert.equal(feed.read(0, now + 1).events.length, 1); // Independent replay cursor.
   feed.observe(roster(), now + 10000);
   assert.equal(feed.read(first.cursor, now + 10000).events.length, 1);
+  let stopped = '';
   for (const [index, status] of ['idle','blocked','done'].entries()) {
     const before = feed.read(0, now + 11000 + index).cursor;
     feed.observe(roster(status), now + 11000 + index);
     const event = feed.read(before, now + 11000 + index).events[0];
     assert.equal(event.event, status === 'blocked' ? 'Notification' : 'Stop'); assert.equal(event.observedState, status);
+    if (status === 'blocked') assert.ok(event.message.endsWith('waiting for your input') && event.message.length > stopped.length, 'a page that keeps the longer message keeps the question'); else stopped = event.message;
     assert.equal(feed.waiting().length, status === 'blocked' ? 1 : 0, 'only a blocked agent waits');
   }
   feed.observe(roster('unknown'), now + 12000); assert.equal(feed.read(0, now + 12000).events.length, 0);

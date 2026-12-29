@@ -4,7 +4,9 @@ import type { Session, Window } from './types.ts';
 
 const EVERY_MS = 5_000, KEEP_MS = 30_000, MAX_ROWS = 1000;
 const STATUS: Record<string, string> = { waiting: 'blocked', working: 'working', finished: 'done', free: 'idle' };
-const id = (value: string) => Buffer.from(value).toString('base64url');
+// Bridge and Village print this address when a row has no folder, so it is readable. The "~" keeps it apart from the
+// addresses of this computer, which are base64url and never hold one.
+const word = (value: string) => value.replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '-');
 const text = (value: unknown, limit = 256) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 const list = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.filter(item => item && typeof item === 'object' && !Array.isArray(item)) : [];
 
@@ -18,7 +20,7 @@ export function parseMoreComputers(raw: string): Session[] {
     const host = text(computer.name);
     if (!host || computer.here === true) continue;
     for (const team of list(computer.teams)) {
-      const title = text(team.name) || 'default', name = `${id(`${host}~${text(team.account)}`)}/${id(title)}`;
+      const title = text(team.name) || 'default', name = `${word(host)}~${word(text(team.account))}/${word(title)}`;
       // `source` is an address for the pages that show "via <host>"; nothing is ever fetched from it.
       const session = sessions.get(name) ?? { name, label: `${host}/${title}`, source: `http://${host.toLowerCase().replace(/[^a-z0-9.-]+/g, '-')}`, host, readOnly: true, windows: [] };
       const taken = new Set(session.windows.map(window => window.index));

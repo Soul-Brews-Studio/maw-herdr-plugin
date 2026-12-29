@@ -106,7 +106,7 @@ try {
   await deadline((async () => { while (!read().some(a => a[0] === 'MORE')) await sleep(20); })(), 'list command');
   await sleep(300);
   const sessions = await http(url, '/api/sessions'), attic = sessions.find(s => s.host === 'attic'), shed = sessions.find(s => s.host === 'shed');
-  assert.ok(attic.readOnly && attic.source === 'http://attic' && attic.windows.every(w => w.readOnly)); assert.ok(!sessions.some(s => s.host === 'studio'));
+  assert.ok(attic.readOnly && attic.name === 'attic~you/default' && attic.source === 'http://attic' && attic.windows.every(w => w.readOnly)); assert.ok(!sessions.some(s => s.host === 'studio'));
   assert.deepEqual(attic.windows.map(w => [w.name, w.status]), [['Harbor · Two pumps', 'blocked'], ['Quill', 'working']]); assert.equal(shed.windows[0].status, 'unknown', 'a silent computer claims nothing');
   assert.equal(sessions.find(s => s.name === here).host, undefined);
   const agents = (await http(url, '/api/agents')).agents, row = window => agents.find(a => a.session === here && a.window === window);
