@@ -22,6 +22,29 @@ function string(value: unknown): string {
   if (typeof value !== "string") invalid("invalid herdr string field");
   return value;
 }
+// Fields a newer or older herdr may leave out or change: never a reason to refuse the whole roster.
+const optional = (value: unknown) => typeof value === "string" ? value.trim().slice(0, 256) : "";
+/** The repository of a folder. "…/solis-oracle.wt-photos" is the same one at another thing: "solis-oracle photos". */
+function repository(cwd: string): string {
+  const name = cwd.match(/github\.com\/[^/]+\/([^/]+)/)?.[1] || cwd.split("/").filter(Boolean).at(-1) || "";
+  return name.replace(/\.wt-(?:\d+-)?/, " ");
+}
+/**
+ * No two agents under one name: a page that hears "tide is at work" looks the agent up by name, and takes "tide" and
+ * "tide-oracle" for the same. The second one says what it is about, or gets a number. Shells keep their names.
+ */
+export function nameApart(sessions: Session[]): void {
+  const key = (name: string) => name.toLowerCase().replace(/-oracle$/, "");
+  const windows = sessions.flatMap(session => session.windows);
+  const taken = new Set(windows.filter(window => !window.agent).map(window => key(window.name)));
+  for (const window of windows) {
+    if (!window.agent) continue;
+    const own = window.name;
+    if (taken.has(key(own)) && window.topic && key(window.topic) !== key(own)) window.name = `${own} · ${[...window.topic].slice(0, 32).join("").trim()}`;
+    for (let n = 2; taken.has(key(window.name)); n++) window.name = `${own} ${n}`;
+    taken.add(key(window.name));
+  }
+}
 export async function readRoster(run: RunHerdr, signal: AbortSignal): Promise<Roster> {
   const result: Roster = { runningSessions: [], sessions: [], targets: new Map() };
   const list = unwrap(await run(["session", "list", "--json"], signal));
@@ -45,10 +68,13 @@ export async function readRoster(run: RunHerdr, signal: AbortSignal): Promise<Ro
       // the name stays an opaque id (herdr names may hold any character); the label is what a dashboard shows
       spaces.set(id, { name, label: serverName + "/" + (title || id), source: "local", windows: [] });
     }
+    // herdr 0.9.5 sends no pane.title: an agent's own name stands in snapshot.agents, its topic in the terminal title.
+    const known = new Map<unknown, { name?: unknown; state_change_seq?: unknown }>();
+    if (Array.isArray(snap.agents)) for (const agent of snap.agents) known.set(agent?.pane_id, agent);
     const seenPanes = new Set<string>();
     for (const item of snap.panes) {
       const p = object(item);
-      const pane: Pane = { workspaceLabel: labels.get(string(p.workspace_id)), id: string(p.pane_id), workspace: string(p.workspace_id), agent: string(p.agent), label: string(p.label), title: string(p.title), cwd: string(p.cwd), focused: p.focused as boolean, status: string(p.agent_status) };
+      const pane: Pane = { workspaceLabel: labels.get(string(p.workspace_id)), id: string(p.pane_id), workspace: string(p.workspace_id), agent: string(p.agent), label: string(p.label), title: string(p.title), topic: optional(p.title) || optional(p.terminal_title_stripped), called: optional(known.get(p.pane_id)?.name), seq: Number(known.get(p.pane_id)?.state_change_seq) || 0, cwd: string(p.cwd), focused: p.focused as boolean, status: string(p.agent_status) };
       if (!["idle", "working", "blocked", "done", "unknown"].includes(pane.status)) invalid("invalid pane agent status");
       const space = spaces.get(pane.workspace), prefix = pane.workspace + ":p";
       const number = pane.id.slice(prefix.length), n = Number.parseInt(number, 36);
@@ -60,7 +86,12 @@ export async function readRoster(run: RunHerdr, signal: AbortSignal): Promise<Ro
       // but pane pC on the dashboard.
       const target = space.name + ":" + n;
       if (result.targets.has(target)) invalid("duplicate pane target");
-      space.windows.push({ index: n, name: pane.label || pane.title || pane.agent || pane.id, active: pane.focused, ...(pane.cwd ? { cwd: pane.cwd } : {}), status: pane.status, ...(pane.agent.trim() ? { agent: pane.agent.trim() } : {}) });
+      const agent = pane.agent.trim(), conversation = optional((p.agent_session as { value?: unknown } | null | undefined)?.value);
+      // "claude" and "Claude Code" say what runs there, not who it is or what it is about.
+      const kind = (value: string) => ["claude code", "claude", "codex", agent.toLowerCase()].includes(value.toLowerCase());
+      const topic = kind(pane.topic) ? "" : pane.topic;
+      const name = agent ? (kind(pane.called) ? "" : pane.called) || pane.label.trim() || repository(pane.cwd) || agent : pane.label || pane.title || pane.id;
+      space.windows.push({ index: n, name, active: pane.focused, ...(pane.cwd ? { cwd: pane.cwd } : {}), status: pane.status, ...(agent ? { agent, ...(conversation ? { id: conversation } : {}), ...(topic ? { topic } : {}) } : {}) });
       result.targets.set(target, { session: serverName, pane });
     }
     for (const space of spaces.values()) {
@@ -69,5 +100,6 @@ export async function readRoster(run: RunHerdr, signal: AbortSignal): Promise<Ro
     }
   }
   result.sessions.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  nameApart(result.sessions);
   return result;
 }

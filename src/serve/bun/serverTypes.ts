@@ -10,6 +10,12 @@ export interface ServeConfig {
   insecure?: boolean;
   accessLog?: boolean;
   allowOrigins?: string[];
+  /** --allow-host: names besides loopback this server answers to, as in the Host header (tailscale serve in front). */
+  allowHosts?: string[];
+  /** --allow-login: who may come in by such a name; tailscale serve itself puts the login in. */
+  allowLogins?: string[];
+  /** --more: the list command for the other computers, as argv. */
+  more?: string[];
   demoMinutes?: number;
   /** --demo: writes open without a token until demoExpiresAt (epoch ms). */
   demoWrites?: boolean;

@@ -6,7 +6,7 @@ export function createObservedFeed() {
   let sequence = 0;
   const realActivity = new Map<string, number>();
   let events: Array<{ id: number; event: Event }> = [];
-  let states = new Map<string, { status: string; name: string; emitted: number }>();
+  let states = new Map<string, { status: string; name: string; emitted: number; waits?: Event }>();
   const prune = (now: number) => { events = events.filter(item => now - item.event.ts < 60_000).slice(-100); };
   return {
     markActivity(oracle: string, now = Date.now()) {
@@ -24,7 +24,7 @@ export function createObservedFeed() {
         const previous = names.get(key);
         names.set(key, { count: (previous?.count || 0) + 1, target: item.target });
       }
-      const next = new Map<string, { status: string; name: string; emitted: number }>();
+      const next = new Map<string, { status: string; name: string; emitted: number; waits?: Event }>();
       const safe = new Set<string>();
       for (const item of windows) {
         const { window, session, target } = item;
@@ -39,13 +39,15 @@ export function createObservedFeed() {
         const previous = states.get(target);
         if (!previous || previous.status !== window.status || previous.name !== window.name || (window.status === "working" && now - previous.emitted >= 10_000)) {
           const seen = realActivity.get(window.name.replace(/-oracle$/, ''));
-          if (seen !== undefined && now - seen < 60_000) {
+          // Real hooks tell work and rest better, but nobody else tells the pages who waits.
+          if (window.status !== "blocked" && seen !== undefined && now - seen < 60_000) {
             next.set(target, { status: window.status!, name: window.name, emitted: previous?.emitted ?? 0 });
             continue;
           }
-          const event: Event = { timestamp: new Date(now).toISOString(), ts: now, oracle: window.name, project: session.name, sessionId: "", host: "local", event: window.status === "working" ? "PreToolUse" : "Stop", source: "herdr-agent-status", observedState: window.status!, target, message: `Herdr observed ${window.status}; status projection, not a tool hook` };
+          const waits = window.status === "blocked";
+          const event: Event = { timestamp: new Date(now).toISOString(), ts: now, oracle: window.name, project: session.name, sessionId: "", host: session.host ?? "local", event: window.status === "working" ? "PreToolUse" : waits ? "Notification" : "Stop", source: "herdr-agent-status", observedState: window.status!, target, message: waits ? `${window.topic ? window.topic + ": " : ""}waiting for your input` : `Herdr observed ${window.status}; status projection, not a tool hook` };
           events.push({ id: ++sequence, event });
-          next.set(target, { status: window.status!, name: window.name, emitted: now });
+          next.set(target, { status: window.status!, name: window.name, emitted: now, ...(waits ? { waits: event } : {}) });
         } else next.set(target, previous);
       }
       states = next;
@@ -53,6 +55,8 @@ export function createObservedFeed() {
       events = events.filter(item => safe.has(item.event.target) && next.get(item.event.target)?.name === item.event.oracle);
       prune(now);
     },
+    /** Who waits for the person, however long ago it began: a page that opens now has to hear of it too. */
+    waiting: () => [...states.values()].flatMap(state => state.waits ? [state.waits] : []),
     read(cursor = 0, now = Date.now()) {
       prune(now);
       return { cursor: sequence, events: events.filter(item => item.id > cursor).map(item => item.event) };

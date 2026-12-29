@@ -7,23 +7,25 @@ import { BackendError } from './types.ts';
 import { HTTPError } from './serverTypes.ts';
 import { readServeConfig } from './mod.readServeConfig.ts';
 import { loopbackHost } from './mod.loopbackHost.ts';
-import { requestOrigin } from './mod.requestOrigin.ts';
+import { originAllowed, requestOrigin } from './mod.requestOrigin.ts';
 import { createAccessLog } from './mod.accessLog.ts';
 import { readJSON } from './mod.readJSON.ts';
 import { serveAPI } from './mod.serveAPI.ts';
 import { serveMCP } from './mod.serveMCP.ts';
 import { createPtySession } from './mod.createPtySession.ts';
 import { createSocketSession, type SocketData } from './mod.createSocketSession.ts';
+import { refuseTakenPort } from './mod.refuseTakenPort.ts';
 import { createPasskeys } from './mod.passkeys.ts';
 
 export async function runBunServe(args: string[]): Promise<number> {
   const config = readServeConfig(args);
+  await refuseTakenPort(config.hostname, config.port);
   const tokenHash = createHash('sha256').update(config.token).digest();
   const tokenConfigured = config.token.length > 0;
   // fingerprint / passkey unlock for the dashboards (mod.passkeys.ts); public keys next to the token file
   const passkeys = createPasskeys(config.tokenFile ? config.tokenFile + '.passkeys.json' : undefined);
   config.token = '';
-  const backend = createHerdrBackend(config.binary, config.wakeEngine, config.explicitWakeEngine);
+  const backend = createHerdrBackend(config.binary, config.wakeEngine, config.explicitWakeEngine, config.more);
   const shutdown = new AbortController();
   const started = Date.now();
   const delivery = createDeliveryDedup();
@@ -76,7 +78,12 @@ export async function runBunServe(args: string[]): Promise<number> {
           if (suffix === '/auth/ws-ticket') return failure(501, 'engine_ws_ticket_not_supported');
           path = !suffix || suffix === '/' ? '/api/identity' : suffix === '/ws' || suffix === '/ws/pty' || suffix === '/health' ? suffix : '/api' + suffix;
         } else {
-          if (!loopbackHost(request.headers.get('host') || '')) return failure(403, 'host_not_allowed');
+          const host = (request.headers.get('host') || '').toLowerCase();
+          if (!loopbackHost(host)) {
+            if (!config.allowHosts?.includes(host)) return failure(403, 'host_not_allowed');
+            // tailscale serve sets this header itself and drops one that a client sends; a tagged device and a funnel have none.
+            if (!config.allowLogins?.includes((request.headers.get('tailscale-user-login') || '').toLowerCase())) return failure(403, 'login_not_allowed');
+          }
           origin = requestOrigin(request, config.allowOrigins ?? []);
           if (origin) { headers.set('Access-Control-Allow-Origin', origin); headers.set('Vary', 'Origin'); }
           if (request.method === 'OPTIONS') {
@@ -93,7 +100,7 @@ export async function runBunServe(args: string[]): Promise<number> {
             return new Response(null, { status: 204, headers });
           }
         }
-        const allowed = path === '/api/auth/ws-ticket' || path.startsWith('/api/auth/passkey/') || path === '/api/send' || path === '/api/wake' || path === '/api/worktrees/cleanup' ? ['POST'] : ['/api/asks', '/api/ui-state', '/api/feed'].includes(path) ? ['GET', 'POST'] : ['GET'];
+        const allowed = path === '/api/auth/ws-ticket' || path === '/api/auth/pass' || path === '/api/auth/pass/use' || path.startsWith('/api/auth/passkey/') || path === '/api/send' || path === '/api/wake' || path === '/api/worktrees/cleanup' ? ['POST'] : ['/api/asks', '/api/ui-state', '/api/feed'].includes(path) ? ['GET', 'POST'] : ['GET'];
         const methodError = () => { headers.set('Allow', allowed.join(', ')); return failure(405, 'method_not_allowed'); };
         let readOnly = false;
         if (path === '/ws' || path === '/ws/pty') {
@@ -138,6 +145,23 @@ export async function runBunServe(args: string[]): Promise<number> {
         const sessionOk = !tokenOk && authorization.startsWith('Bearer ') && passkeys.session(authorization.slice(7));
         // --demo opens every write path for its window, exactly as a token would.
         const authenticated = tokenOk || sessionOk || !!config.demoWrites;
+        if (path === '/api/auth/pass' || path === '/api/auth/pass/use') {
+          if (config.engine || !tokenConfigured) return failure(404, 'not_found');
+          if (request.method !== 'POST') return methodError();
+          if (request.url.includes('?')) return failure(400, 'pass_request_invalid');
+          const making = path === '/api/auth/pass';
+          if (making && !tokenOk && !sessionOk) return failure(401, 'operator_token_required');
+          if (!making && !origin) return failure(400, 'pass_request_invalid');
+          const body = await readJSON(request, 1024, signal) as { to?: unknown; pass?: unknown } | null;
+          try {
+            if (!making) return json(passkeys.usePass(origin, body?.pass), 200, 'pass used');
+            if (typeof body?.to !== 'string' || !originAllowed(body.to, config.allowOrigins)) return failure(403, 'origin_not_allowed');
+            const made = passkeys.makePass(body.to, authorization.slice(7));
+            const host = request.headers.get('host')!.toLowerCase();
+            const here = !loopbackHost(host) ? `https://${host}` : config.allowHosts?.length ? `https://${config.allowHosts[0]}` : `http://${host}`;
+            return json({ ...made, link: `${body.to}/#${new URLSearchParams({ host: here, pass: made.pass })}` }, 200, 'pass made');
+          } catch (error) { const e = error as Error & { status?: number }; return failure(e.status ?? 401, e.message.slice(0, 40)); }
+        }
         if (path.startsWith('/api/auth/passkey/')) {
           const step = path.slice('/api/auth/passkey/'.length);
           if (config.engine || !tokenConfigured) return failure(404, 'not_found');

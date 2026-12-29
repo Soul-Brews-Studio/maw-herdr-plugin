@@ -30,7 +30,8 @@ import { createServer } from 'node:net';
     const before = feed.read(0, now + 11000 + index).cursor;
     feed.observe(roster(status), now + 11000 + index);
     const event = feed.read(before, now + 11000 + index).events[0];
-    assert.equal(event.event, 'Stop'); assert.equal(event.observedState, status);
+    assert.equal(event.event, status === 'blocked' ? 'Notification' : 'Stop'); assert.equal(event.observedState, status);
+    assert.equal(feed.waiting().length, status === 'blocked' ? 1 : 0, 'only a blocked agent waits');
   }
   feed.observe(roster('unknown'), now + 12000); assert.equal(feed.read(0, now + 12000).events.length, 0);
   const shell = {index:9,name:'codex',active:false,status:'working'};
@@ -89,7 +90,7 @@ const fake = join(temporary, 'herdr');
 const target = 'bWFpbg/d0Q:4', shell = 'bWFpbg/d0Q:9';
 // Same protocol-22 roster and envelopes as server/backend_test.go.
 const sessions = [{ name: 'bWFpbg/d0Q', label: 'main/demo', source: 'local', windows: [
-  { index: 4, name: 'codex', active: true, cwd: '/tmp', status: 'idle', agent: 'codex' },
+  { index: 4, name: 'tmp', active: true, cwd: '/tmp', status: 'idle', agent: 'codex' },
   { index: 9, name: 'wD:p9', active: false, cwd: join(temporary,'home'), status: 'unknown' },
 ] }];
 const children = new Set(), sockets = new Set();
@@ -287,7 +288,7 @@ async function exerciseDemoMode(entry, label) {
 }
 async function exerciseFeedActivity(entry, label) {
   const {child,url} = await start(entry, join(temporary, `activity-${label}`));
-  await http(url, '/api/feed', {method:'POST', body:{oracle:'codex',event:'not-injected',text:'not-injected'}});
+  await http(url, '/api/feed', {method:'POST', body:{oracle:'tmp',event:'not-injected',text:'not-injected'}});
   assert.deepEqual((await http(url, '/api/feed')).json, {events:[],total:0,active_oracles:[]});
   const ticket = (await http(url, '/api/auth/ws-ticket', {method:'POST',headers:{Origin:url},body:{path:'/ws'}})).json;
   const ws = await socket(url,ticket.ticket);
@@ -422,8 +423,8 @@ async function exercise(entry, label) {
   assert.deepEqual((await http(url, '/api/capture?target=' + encodeURIComponent(target))).json, {content:'visible output\n',target,resolvedTarget:target});
   assert.deepEqual((await http(url, '/api/captures')).json, {captures:{[target]:'visible output\n',[shell]:'visible output\n'}});
   assert.deepEqual((await http(url, '/api/agents')).json,{node:'herdr',count:2,agents:[
-    {node:'herdr',session:'bWFpbg/d0Q',window:'4',oracle:'codex',state:'idle',pid:null},
-    {node:'herdr',session:'bWFpbg/d0Q',window:'9',oracle:'wD:p9',state:'idle',pid:null},
+    {node:'herdr',session:'bWFpbg/d0Q',window:'4',oracle:'tmp',state:'idle',pid:null,status:'idle',agent:'codex'},
+    {node:'herdr',session:'bWFpbg/d0Q',window:'9',oracle:'wD:p9',state:'idle',pid:null,status:'unknown',agent:null},
   ]});
   assert.deepEqual((await http(url, '/api/agent')).json, (await http(url, '/api/agents')).json);
   assert.deepEqual((await http(url, '/api/config')).json, {node:'herdr',agents:{},namedPeers:[]});
@@ -509,14 +510,14 @@ async function exercise(entry, label) {
   await http(url,'/ws',{auth:false,headers:{Origin:'http://localhost:9999','Sec-WebSocket-Protocol':`maw.ws.v1, ${ticket.ticket}`},status:401});
   const ws = await socket(url,ticket.ticket);
   assert.deepEqual(await ws.next(),{type:'sessions',sessions});
-  assert.deepEqual(await ws.next(), {type:'recent', agents:[{target, name:'codex', session:'bWFpbg/d0Q'}]}, 'recent must include the detected agent but never the shell pane');
+  assert.deepEqual(await ws.next(), {type:'recent', agents:[{target, name:'tmp', session:'bWFpbg/d0Q'}]}, 'recent must include the detected agent but never the shell pane');
   assert.deepEqual(await ws.next(), {type:'teams',teams:[]});
   const history = await ws.next();
   assert.equal(history.type, 'feed-history'); assert.equal(history.events.length, 1);
   const observed = {event:history.events[0]};
   assert.equal(observed.event.target, target);
   assert.equal(observed.event.event, 'Stop'); assert.equal(observed.event.source, 'herdr-agent-status');
-  assert.equal(observed.event.observedState, 'idle'); assert.equal(observed.event.oracle, 'codex');
+  assert.equal(observed.event.observedState, 'idle'); assert.equal(observed.event.oracle, 'tmp');
   assert.match(observed.event.message, /status projection, not a tool hook/);
   const replayTicket = (await http(url,'/api/auth/ws-ticket',{method:'POST',headers:origin,body:{path:'/ws'}})).json;
   const second = await socket(url,replayTicket.ticket);
@@ -592,14 +593,14 @@ async function exerciseEngine(entry, label) {
   }
   const ws = await socket(url,undefined,'/api/herdr/ws');
   assert.deepEqual(await ws.next(),{type:'sessions',sessions});
-  assert.deepEqual(await ws.next(), {type:'recent', agents:[{target, name:'codex', session:'bWFpbg/d0Q'}]}, 'recent must include the detected agent but never the shell pane');
+  assert.deepEqual(await ws.next(), {type:'recent', agents:[{target, name:'tmp', session:'bWFpbg/d0Q'}]}, 'recent must include the detected agent but never the shell pane');
   assert.deepEqual(await ws.next(), {type:'teams',teams:[]});
   const history = await ws.next();
   assert.equal(history.type, 'feed-history'); assert.equal(history.events.length, 1);
   const observed = {event:history.events[0]};
   assert.equal(observed.event.target, target);
   assert.equal(observed.event.event, 'Stop'); assert.equal(observed.event.source, 'herdr-agent-status');
-  assert.equal(observed.event.observedState, 'idle'); assert.equal(observed.event.oracle, 'codex');
+  assert.equal(observed.event.observedState, 'idle'); assert.equal(observed.event.oracle, 'tmp');
   assert.match(observed.event.message, /status projection, not a tool hook/);
   ws.send(JSON.stringify({type:'select',target}));
   assert.deepEqual(await ws.next(),{type:'capture',target,content:'visible output\n'});

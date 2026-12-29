@@ -1,4 +1,5 @@
 import { readRoster } from './mod.readRoster.ts';
+import { asksOnScreen } from './mod.asksOnScreen.ts';
 import { composerMatchesSent, lastNonEmptyLine, parseComposer, QUEUED_MARKER, visibleText } from './mod.parseComposer.ts';
 import { BackendError, type RunHerdr, type SendReceipt } from './types.ts';
 
@@ -59,6 +60,8 @@ export async function deliverAgentPrompt(run: RunHerdr, target: string, text: st
     if (signal.aborted) throw error;
     throw new BackendError('backend_error', `input box in ${id} unreadable before submit; nothing was sent`, inspect);
   }
+  // herdr calls a question with boxes "done"; its screen says otherwise.
+  if (asksOnScreen(visibleText(beforeScreen, true))) throw new BackendError('target_blocked', `agent in ${id} is blocked waiting for its own input`, inspect);
   const before = parseComposer(beforeScreen), queuedBefore = queuedMarker(beforeScreen);
   if (before.state === 'pending') throw new BackendError('composer_not_empty', `input box in ${id} already holds text; submit or clear it first`, inspect);
   const fresh = (await readRoster(run, signal)).targets.get(target);

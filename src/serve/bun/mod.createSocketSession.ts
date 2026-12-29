@@ -1,5 +1,5 @@
 import type { ServerWebSocket } from 'bun';
-import type { Backend } from './types.ts';
+import { BackendError, type Backend } from './types.ts';
 import { validateCommand, type Command } from './mod.validateCommand.ts';
 
 export interface SocketData { controller: AbortController; path?: string; readOnly?: boolean; session?: { close(): void; message(value: string | Buffer): void } }
@@ -9,6 +9,9 @@ export function createSocketSession(ws: ServerWebSocket<SocketData>, backend: Ba
   let stopped = false, pending = 0, lastSessions = '', selected = '', lastContent = '', haveContent = false;
   let feedCursor = 0, feedInitialized = false, lastIdentity = '';
   let available = new Set<string>();
+  // Other computers: a page may choose one, but herdr here cannot read it, so it gets a line of words instead.
+  let elsewhere = new Map<string, string>();
+  let refused = { target: '', at: 0 };
   let previews = new Map<string, string>();
   const previewSent = new Set<string>();
   let chain: Promise<void> = Promise.resolve();
@@ -26,6 +29,7 @@ export function createSocketSession(ws: ServerWebSocket<SocketData>, backend: Ba
     catch { error('herdr_unavailable'); return false; }
     if (stopped) return false;
     available = new Set(sessions.flatMap(session => session.windows.map(window => `${session.name}:${window.index}`)));
+    elsewhere = new Map(sessions.flatMap(session => session.readOnly ? session.windows.map(window => [`${session.name}:${window.index}`, `${window.name} is on ${session.host}: only to look at here.\n${window.topic ?? ''}`] as [string, string]) : []));
     const identity = JSON.stringify(sessions.flatMap(session => session.windows.map(window => [session.name, window.index, window.name, window.agent || ''])));
     const identityChanged = identity !== lastIdentity;
     lastIdentity = identity;
@@ -46,7 +50,10 @@ export function createSocketSession(ws: ServerWebSocket<SocketData>, backend: Ba
       const history = backend.observedFeed.read();
       feedCursor = history.cursor;
       feedInitialized = true;
-      return write({ type: 'feed-history', events: history.events });
+      if (!write({ type: 'feed-history', events: history.events })) return false;
+      // God counts a question only when it comes as news, not out of the history.
+      for (const event of backend.observedFeed.waiting()) if (!write({ type: 'feed', event })) return false;
+      return true;
     }
     const feed = backend.observedFeed.read(feedCursor);
     feedCursor = feed.cursor;
@@ -59,12 +66,13 @@ export function createSocketSession(ws: ServerWebSocket<SocketData>, backend: Ba
     for (const target of previews.keys()) if (!available.has(target)) { previews.delete(target); previewSent.delete(target); departed = true; }
     if (departed) error('subscription_target_gone');
     const targets: Record<string, number> = Object.create(null);
-    for (const target of previews.keys()) targets[target] = 15;
-    if (selected) targets[selected] = 80;
-    if (!Object.keys(targets).length) return;
-    let contents;
-    try { contents = await backend.captureBatch(targets, signal); }
+    for (const target of previews.keys()) if (!elsewhere.has(target)) targets[target] = 30;
+    if (selected && !elsewhere.has(selected)) targets[selected] = 80;
+    if (!selected && !previews.size) return;
+    let contents: Record<string, string>;
+    try { contents = Object.keys(targets).length ? await backend.captureBatch(targets, signal) : Object.create(null); }
     catch { error('capture_unavailable'); return; }
+    for (const target of [...previews.keys(), selected]) if (elsewhere.has(target)) contents[target] = elsewhere.get(target)!;
     if (selected && (!haveContent || contents[selected] !== lastContent)) {
       write({ type: 'capture', target: selected, content: contents[selected] });
       lastContent = contents[selected]; haveContent = true;
@@ -101,8 +109,15 @@ export function createSocketSession(ws: ServerWebSocket<SocketData>, backend: Ba
         const text = Object.hasOwn(body, 'text') ? body.text : body.content;
         if (!target || text === undefined || text === null) { error('target_and_text_required'); return; }
         if (body.inbox || body.attachments?.length) { error('send_options_not_supported'); return; }
+        // A page sends its reply as words and, a moment later, Enter. When the words were refused, that Enter would
+        // choose whatever answer is marked.
+        if (/^[\r\n]*$/.test(text) && refused.target === target && Date.now() - refused.at < 2000) { error('target_blocked'); return; }
         try { await backend.sendLiteral(target, text, body.force === true, signal); }
-        catch { error('send_failed'); return; }
+        catch (reason) {
+          if (!(reason instanceof BackendError) || reason.code !== 'target_blocked') { error('send_failed'); return; }
+          refused = { target, at: Date.now() };
+          error('target_blocked'); return;
+        }
         write({ type: 'sent', ok: true, target, text, state: 'accepted' }); return;
       }
       default: error('command_not_supported');

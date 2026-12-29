@@ -15,11 +15,14 @@ import { readTeamInventory } from './mod.readTeamInventory.ts';
 import { createObservedFeed } from "./mod.createObservedFeed.ts";
 import { createHash } from "node:crypto";
 import { BackendError, type Backend, type RunHerdr, type Session } from "./types.ts";
-import { readRoster } from "./mod.readRoster.ts";
+import { nameApart, readRoster } from "./mod.readRoster.ts";
+import { asksOnScreen } from "./mod.asksOnScreen.ts";
+import { createMoreComputers } from "./mod.createMoreComputers.ts";
+import { createRosterSense } from "./mod.createRosterSense.ts";
 import { openHerdrTerminal } from "./mod.openHerdrTerminal.ts";
 import { runHerdr } from "./mod.runHerdr.ts";
 
-export function createHerdrBackend(binary: string, wakeEngine = "codex", explicitWakeEngine?: string): Backend {
+export function createHerdrBackend(binary: string, wakeEngine = "codex", explicitWakeEngine?: string, moreCommand?: string[]): Backend {
   const shutdown = new AbortController();
   const pending = new Set<Promise<unknown>>();
   const waiters: Array<() => void> = [];
@@ -27,6 +30,7 @@ export function createHerdrBackend(binary: string, wakeEngine = "codex", explici
   let dashboardSnapshot: Promise<Session[]> | undefined;
   let active = 0, terminals = 0, waking = 0;
   const run: RunHerdr = (args, signal) => runHerdr(binary || "herdr", args, signal);
+  const sense = createRosterSense(run), more = createMoreComputers(moreCommand);
   async function operation<T>(fn: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal): Promise<T> {
     if (shutdown.signal.aborted || caller?.aborted) throw new BackendError("backend_error", "herdr operation aborted");
     if (active >= 8 && waiters.length >= 64) throw new BackendError("backend_error", "herdr operation queue is full");
@@ -72,12 +76,21 @@ export function createHerdrBackend(binary: string, wakeEngine = "codex", explici
     teamInventory: () => readTeamInventory(),
     observedFeed: createObservedFeed(),
     async dashboardSessions(signal) {
+      const sessions = await backend.fleet(signal);
+      backend.observedFeed.observe(sessions);
+      return sessions;
+    },
+    async fleet(signal) {
       if (signal?.aborted) throw new BackendError("backend_error", "herdr operation aborted");
-      // Share one acquisition + observation among dashboard clients. A slower
+      // Share one acquisition among dashboard clients. A slower
       // old roster can never publish after a newer status observation.
       dashboardSnapshot ??= operation(async (s) => {
-        const sessions = (await readRoster(run, s)).sessions;
-        backend.observedFeed.observe(sessions);
+        const asked = more.refresh(shutdown.signal);
+        if (asked) { pending.add(asked); void asked.finally(() => pending.delete(asked)); }
+        const roster = await readRoster(run, s);
+        await sense(roster, s);
+        const sessions = [...roster.sessions, ...more.sessions()];
+        nameApart(sessions);
         return sessions;
       }).finally(() => { dashboardSnapshot = undefined; });
       const sessions = await dashboardSnapshot;
@@ -216,6 +229,12 @@ export function createHerdrBackend(binary: string, wakeEngine = "codex", explici
       await operation(async (s) => {
         const pane = (await readRoster(run, s)).targets.get(target);
         if (!pane) throw new BackendError("target_not_found", "unknown or stale target");
+        // Words typed into a question choose an answer. One key alone is what a person presses to answer it.
+        const key = enter ? text === "" : /^(?:\x1b(?:\[[0-9;]*[A-Za-z~]|O[A-Za-z])|[^])?$/u.test(text);
+        if (!key && pane.pane.agent.trim() && (pane.pane.status === "blocked"
+          || asksOnScreen(await run(["--session", pane.session, "pane", "read", pane.pane.id, "--source", "visible", "--lines", "60", "--format", "text"], s)))) {
+          throw new BackendError("target_blocked", `agent in ${pane.pane.id} is blocked waiting for its own input`);
+        }
         await run(["--session", pane.session, "pane", "send-text", pane.pane.id, text], s);
         if (enter) await run(["--session", pane.session, "pane", "send-keys", pane.pane.id, "enter"], s);
       }, signal);
