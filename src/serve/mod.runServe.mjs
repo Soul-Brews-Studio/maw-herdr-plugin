@@ -4,6 +4,7 @@ export async function runServe(args) {
                 [--herdr PATH] [--data-dir PATH] [--wake-engine KIND]
                 [--demo [--rw] | --insecure-no-token [--demo-minutes N]] [--mcp]
                 [--allow-origin ORIGIN]... [--access-log | --no-access-log]
+                [--allow-host NAME... --allow-login LOGIN...] [--more "COMMAND"]
 
 Core dashboard API: sessions, live pane output and prompt submission.
 Dashboard wake supports existing panes and registered repositories/tasks (default codex).
@@ -18,6 +19,11 @@ after --demo-minutes (default 30). Loopback is not a boundary against a browser.
 loopback pages and god.buildwithoracle.com are allowed already. Repeatable,
 exact scheme://host[:port], or a browser extension as chrome-extension://<id>,
 no wildcards. An allowed origin can read every pane.
+--allow-host names one more Host this server answers to, for tailscale serve in
+front of it, and only for the people named with --allow-login (the login that
+tailscale serve puts in). Both repeatable; the key is still needed. Never a funnel.
+--more names a command that lists the sessions of other computers, only to look
+at: at most every 5 s, only while a page is open, never captured, sent to or woken.
 --access-log prints an nginx-style line per request to stderr, flushed as it
 happens. It is on by default with --insecure-no-token, since that is the server
 whose traffic you want to watch. Tokens and tickets are never logged.

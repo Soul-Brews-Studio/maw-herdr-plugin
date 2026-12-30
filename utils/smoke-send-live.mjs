@@ -184,8 +184,8 @@ async function smoke() {
           assert.equal(feed.event.target, target);
           assert.equal(feed.event.oracle, 'send-fixture');
           assert.equal(feed.event.source, 'herdr-agent-status');
-          assert.equal(feed.event.event, state === 'working' ? 'PreToolUse' : 'Stop');
-          assert.match(feed.event.message, /status projection, not a tool hook/);
+          assert.equal(feed.event.event, state === 'working' ? 'PreToolUse' : state === 'blocked' ? 'Notification' : 'Stop');
+          assert.match(feed.event.message, state === 'blocked' ? /waiting for your input$/ : /status projection, not a tool hook/);
         }
       };
       const captureEcho = async text => {

@@ -14,19 +14,24 @@ import { createFederation } from './mod.createFederation.ts';
 import { readTeamInventory } from './mod.readTeamInventory.ts';
 import { createObservedFeed } from "./mod.createObservedFeed.ts";
 import { createHash } from "node:crypto";
-import { BackendError, type Backend, type RunHerdr, type Session } from "./types.ts";
-import { readRoster } from "./mod.readRoster.ts";
+import { BackendError, type Backend, type RunHerdr, type Session, type Target } from "./types.ts";
+import { nameApart, readRoster } from "./mod.readRoster.ts";
+import { asksOnScreen } from "./mod.asksOnScreen.ts";
+import { createMoreComputers } from "./mod.createMoreComputers.ts";
+import { createRosterSense } from "./mod.createRosterSense.ts";
 import { openHerdrTerminal } from "./mod.openHerdrTerminal.ts";
 import { runHerdr } from "./mod.runHerdr.ts";
 
-export function createHerdrBackend(binary: string, wakeEngine = "codex", explicitWakeEngine?: string): Backend {
+export function createHerdrBackend(binary: string, wakeEngine = "codex", explicitWakeEngine?: string, moreCommand?: string[]): Backend {
   const shutdown = new AbortController();
   const pending = new Set<Promise<unknown>>();
   const waiters: Array<() => void> = [];
   let wakeTail: Promise<void> = Promise.resolve();
   let dashboardSnapshot: Promise<Session[]> | undefined;
+  let looking: Promise<void> | undefined;
   let active = 0, terminals = 0, waking = 0;
   const run: RunHerdr = (args, signal) => runHerdr(binary || "herdr", args, signal);
+  const sense = createRosterSense(run), more = createMoreComputers(moreCommand);
   async function operation<T>(fn: (signal: AbortSignal) => Promise<T>, caller?: AbortSignal): Promise<T> {
     if (shutdown.signal.aborted || caller?.aborted) throw new BackendError("backend_error", "herdr operation aborted");
     if (active >= 8 && waiters.length >= 64) throw new BackendError("backend_error", "herdr operation queue is full");
@@ -67,17 +72,32 @@ export function createHerdrBackend(binary: string, wakeEngine = "codex", explici
     pending.add(task);
     try { return await task; } finally { pending.delete(task); }
   }
+  const onScreen = async (at: Target, s: AbortSignal) => asksOnScreen(await run(["--session", at.session, "pane", "read", at.pane.id, "--source", "visible", "--lines", "60", "--format", "text"], s));
+  const names = { here: new Map(), all: new Map() };
   const backend: Backend = {
     federation: createFederation(shutdown.signal),
     teamInventory: () => readTeamInventory(),
     observedFeed: createObservedFeed(),
     async dashboardSessions(signal) {
+      const sessions = await backend.fleet(signal);
+      backend.observedFeed.observe(sessions);
+      return sessions;
+    },
+    async fleet(signal) {
       if (signal?.aborted) throw new BackendError("backend_error", "herdr operation aborted");
-      // Share one acquisition + observation among dashboard clients. A slower
+      // Share one acquisition among dashboard clients. A slower
       // old roster can never publish after a newer status observation.
       dashboardSnapshot ??= operation(async (s) => {
-        const sessions = (await readRoster(run, s)).sessions;
-        backend.observedFeed.observe(sessions);
+        const asked = more.refresh(shutdown.signal);
+        if (asked) { pending.add(asked); void asked.finally(() => pending.delete(asked)); }
+        const roster = await readRoster(run, s, names.here);
+        const looks = sense(roster);
+        // One round at a time; what a round did not reach stays due and comes with the next roster.
+        if (looks.length) looking ??= operation(async s => { for (const look of looks) await look(s); })
+          .catch(() => { /* cut short: the rest is still due */ }).finally(() => { looking = undefined; });
+        const own = new Set(roster.sessions.flatMap(session => session.windows.map(window => window.id)));
+        const sessions = [...roster.sessions, ...more.sessions(own)];
+        nameApart(sessions, names.all);
         return sessions;
       }).finally(() => { dashboardSnapshot = undefined; });
       const sessions = await dashboardSnapshot;
@@ -210,14 +230,23 @@ export function createHerdrBackend(binary: string, wakeEngine = "codex", explici
         } finally { previous.then(release); }
       }, signal); } finally { waking--; }
     },
-    async sendLiteral(target, text, enter, signal) {
+    async sendLiteral(target, text, enter, signal, endsWords) {
       if (!target || Buffer.byteLength(target) > 1024) throw new BackendError("target_not_found", "unknown or stale target");
       if (Buffer.byteLength(text, "utf8") > 64 * 1024 || text.includes("\0")) throw new BackendError("backend_error", "invalid literal text");
       await operation(async (s) => {
         const pane = (await readRoster(run, s)).targets.get(target);
         if (!pane) throw new BackendError("target_not_found", "unknown or stale target");
+        // Words typed into a question choose an answer. One key alone is what a person presses to answer it.
+        // Letters answer nothing but y and n: a page that sends a slash command letter by letter would get through.
+        const key = !endsWords && /^(?:\x1b(?:\[[0-9;]*[A-Za-z~]|O[A-Za-z])|[\x00-\x1f\x7f 0-9yn])?$/iu.test(text);
+        if (!key && pane.pane.agent.trim() && (pane.pane.status === "blocked"
+          || await onScreen(pane, s))) {
+          throw new BackendError("target_blocked", `agent in ${pane.pane.id} is blocked waiting for its own input`);
+        }
+        // God's Terminal page sends every key with Enter; that Enter would answer the next question too.
+        const asks = key && enter && text !== "" && !!pane.pane.agent.trim() && (pane.pane.status === "blocked" || await onScreen(pane, s));
         await run(["--session", pane.session, "pane", "send-text", pane.pane.id, text], s);
-        if (enter) await run(["--session", pane.session, "pane", "send-keys", pane.pane.id, "enter"], s);
+        if (enter && !asks) await run(["--session", pane.session, "pane", "send-keys", pane.pane.id, "enter"], s);
       }, signal);
     },
     inbox: (target, text, serverRoot, from, signal) => operation(s => deliverReceiverInbox(run, target, text, serverRoot, from, s), signal),

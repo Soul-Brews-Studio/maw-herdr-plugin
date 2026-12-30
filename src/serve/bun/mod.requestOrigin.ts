@@ -11,16 +11,19 @@ const BUILTIN = new Set(['https://god.buildwithoracle.com']);
 // non-special scheme the origin "null", so this kind is compared as a string.
 const EXTENSION = /^chrome-extension:\/\/[a-p]{32}$/;
 
+export function originAllowed(origin: string, allowed: readonly string[] = []): boolean {
+  // An extension is never built in and never "loopback": only an exact
+  // --allow-origin entry lets one in, since it can read every pane.
+  if (EXTENSION.test(origin) && allowed.includes(origin)) return true;
+  const match = /^https?:\/\/([^/?#\s,@]+)$/.exec(origin);
+  if (!match || !(BUILTIN.has(origin) || allowed.includes(origin) || loopbackHost(match[1]))) return false;
+  try { new URL(origin); return true; } catch { return false; /* Invalid authority. */ }
+}
+
 export function requestOrigin(request: Request, allowed: readonly string[] = []): string {
   if (!request.headers.has('origin')) return '';
   const origin = request.headers.get('origin')!;
-  // An extension is never built in and never "loopback": only an exact
-  // --allow-origin entry lets one in, since it can read every pane.
-  if (EXTENSION.test(origin) && allowed.includes(origin)) return origin;
-  const match = /^https?:\/\/([^/?#\s,@]+)$/.exec(origin);
-  if (match && (BUILTIN.has(origin) || allowed.includes(origin) || loopbackHost(match[1]))) {
-    try { new URL(origin); return origin; } catch { /* Invalid authority. */ }
-  }
+  if (originAllowed(origin, allowed)) return origin;
   throw new HTTPError(403, 'origin_not_allowed');
 }
 

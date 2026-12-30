@@ -17,16 +17,25 @@ export function readServeConfig(argv: string[]): ServeConfig {
       + '  maw herdr serve --demo --rw   (reads and writes, no token, stops itself after 30 min)');
   }
   const flags = new Map<string, string>();
-  const allowOrigins: string[] = [];
+  const allowOrigins: string[] = [], allowHosts: string[] = [], allowLogins: string[] = [];
+  const REPEATABLE = ['--allow-origin', '--allow-host', '--allow-login'];
   for (let i = 0; i < args.length; i++) {
     const [key, ...inline] = args[i].split('=');
     const BARE = ['--engine', '--insecure-no-token', '--access-log', '--no-access-log', '--mcp'];
-    if (![...BARE, '--listen', '--token-file', '--herdr', '--data-dir', '--wake-engine', '--demo-minutes', '--allow-origin'].includes(key) || (flags.has(key) && key !== '--allow-origin')) {
+    if (![...BARE, '--listen', '--token-file', '--herdr', '--data-dir', '--wake-engine', '--demo-minutes', '--more', ...REPEATABLE].includes(key) || flags.has(key)) {
       throw new Error(`serve: unknown or duplicate option ${key}`);
     }
     const value = BARE.includes(key) ? 'true' : inline.length ? inline.join('=') : args[++i];
     if (!value || (BARE.includes(key) && inline.length)) throw new Error(`serve: invalid ${key}`);
     if (key === '--allow-origin') allowOrigins.push(parseAllowedOrigin(value));
+    else if (key === '--allow-host') {
+      // The browser leaves the default port out of the Host header.
+      const host = value.trim().toLowerCase().replace(/:443$/, '');
+      if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?$/.test(host)) {
+        throw new Error(`--allow-host must be a bare name[:port] as the browser sends it, got "${value}"; see the names in front of this computer:\n  tailscale serve status`);
+      }
+      allowHosts.push(host);
+    } else if (key === '--allow-login') allowLogins.push(value.trim().toLowerCase());
     else flags.set(key, value);
   }
   const wakeEngine = flags.get('--wake-engine') || 'codex';
@@ -75,6 +84,14 @@ export function readServeConfig(argv: string[]): ServeConfig {
   }
   const configHome = process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support') : process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
   const insecure = flags.has('--insecure-no-token');
+  if (allowHosts.length || allowLogins.length) {
+    if (engine) throw new Error('--allow-host and --allow-login are not available under --engine; the gateway authenticates remote clients\n  maw herdr serve --help');
+    if (insecure) throw new Error('--allow-host needs --token-file: a server without a key stays on loopback\n  maw herdr serve --demo');
+    if (!allowLogins.length || allowLogins.includes('')) throw new Error("--allow-host needs --allow-login LOGIN: a tailnet has other people and devices. See the logins:\n  tailscale status --json | jq -r '.User[].LoginName'");
+    if (!allowHosts.length) throw new Error('--allow-login only works together with --allow-host NAME. See the names in front of this computer:\n  tailscale serve status');
+  }
+  // No shell reads this: words split at spaces, the first is the program.
+  const more = flags.get('--more')?.trim().split(/\s+/).filter(Boolean);
   const rawMinutes = flags.get('--demo-minutes');
   if (rawMinutes !== undefined && !insecure) throw new Error('--demo-minutes only applies to --insecure-no-token');
   if (rawMinutes !== undefined && !/^[1-9][0-9]{0,3}$/.test(rawMinutes)) throw new Error('--demo-minutes must be 1..9999');
@@ -86,6 +103,6 @@ export function readServeConfig(argv: string[]): ServeConfig {
   // logs by default; everything else opts in.
   const accessLog = flags.has('--no-access-log') ? false : flags.has('--access-log') ? true : insecure;
   const tokenFile = flags.has('--token-file') ? resolve(flags.get('--token-file')!) : undefined;
-  return { worktreeRoot: process.cwd(), hostname: match[1] || match[2], port: Number(match[3]), token, tokenFile, mcp: flags.has('--mcp'), engine, insecure, demoWrites, demoMinutes, demoExpiresAt: insecure ? Date.now() + demoMinutes * 60_000 : undefined, accessLog, allowOrigins, wakeEngine, explicitWakeEngine: flags.get('--wake-engine'), ...projectMawConfig(readMawConfig()),
+  return { allowHosts, allowLogins, more, worktreeRoot: process.cwd(), hostname: match[1] || match[2], port: Number(match[3]), token, tokenFile, mcp: flags.has('--mcp'), engine, insecure, demoWrites, demoMinutes, demoExpiresAt: insecure ? Date.now() + demoMinutes * 60_000 : undefined, accessLog, allowOrigins, wakeEngine, explicitWakeEngine: flags.get('--wake-engine'), ...projectMawConfig(readMawConfig()),
     binary: flags.get('--herdr') || 'herdr', dataDir: flags.get('--data-dir') || join(configHome, 'maw-herdr', 'serve') };
 }

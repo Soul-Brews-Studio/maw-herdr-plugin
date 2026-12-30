@@ -21,7 +21,7 @@ export async function serveAPI(request: Request, path: string, config: ServeConf
       return { ok: true, target: body.target, state };
     }
     case '/api/send': return serveSend(request, config, backend, signal, delivery, history);
-    case '/api/sessions': return backend.sessions(signal);
+    case '/api/sessions': return backend.fleet(signal);
     case '/api/capture': {
       const target = new URL(request.url).searchParams.get('target');
       if (!target) throw new HTTPError(400, 'target_required');
@@ -35,8 +35,9 @@ export async function serveAPI(request: Request, path: string, config: ServeConf
       return { captures: await backend.captureBatch(targets, signal) };
     }
     case '/api/agent': case '/api/agents': {
-      const agents = (await backend.sessions(signal)).flatMap(session => session.windows.map(window => ({ node: config.node,
-        session: session.name, window: String(window.index), oracle: window.name, state: window.status === 'working' ? 'active' : 'idle', pid: null })));
+      const agents = (await backend.fleet(signal)).flatMap(session => session.windows.map(window => ({ node: session.host ?? config.node,
+        session: session.name, window: String(window.index), oracle: window.name, state: window.status === 'working' ? 'active' : 'idle', pid: null,
+        status: window.agent ? window.status : 'unknown', agent: window.agent ?? null, topic: window.topic, since: window.since, host: session.host, readOnly: session.readOnly })));
       return { agents, count: agents.length, node: config.node };
     }
     case '/api/identity': return { version: 'herdr-core-dev', runtime: 'bun', node: config.node, host: 'localhost', agents: [],

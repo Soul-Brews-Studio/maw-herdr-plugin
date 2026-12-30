@@ -87,11 +87,25 @@ function parseAuthData(a: Uint8Array): AuthData {
   return out;
 }
 
+const SESSION_MS = 12 * 3600_000, PASS_MS = 5 * 60_000;
+const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+
 export function createPasskeys(file: string | undefined) {
   const challenges = new Map<string, Challenge>();
   const sessions = new Map<string, number>(); // sha256(session) hex -> expires
+  const passes = new Map<string, { to: string; expires: number; until?: number }>(); // sha256(pass) hex
+  const openSession = (until = Date.now() + SESSION_MS) => {
+    const now = Date.now();
+    for (const [k, exp] of sessions) if (exp <= now) sessions.delete(k);
+    if (sessions.size >= 256) throw Object.assign(new Error('too_many_sessions'), { status: 429 });
+    const token = 'mps1_' + randomBytes(32).toString('hex');
+    sessions.set(hash(token), until);
+    return { token, expiresIn: Math.floor((until - now) / 1000) };
+  };
   let creds: Stored[] = [];
-  if (file && existsSync(file)) { try { creds = JSON.parse(readFileSync(file, 'utf8')).credentials ?? []; } catch { creds = []; } }
+  // Read again before every use: a second server with the same key file writes it too.
+  const load = () => { if (file && existsSync(file)) { try { creds = JSON.parse(readFileSync(file, 'utf8')).credentials ?? []; } catch { /* keep what we know */ } } };
+  load();
   const save = () => {
     if (!file) return;
     writeFileSync(file + '.tmp', JSON.stringify({ credentials: creds }, null, 2), { mode: 0o600 });
@@ -124,6 +138,7 @@ export function createPasskeys(file: string | undefined) {
   return {
     count: (origin: string) => creds.filter(c => c.rpId === rpIdOf(origin)).length,
     registerOptions(origin: string) {
+      load();
       const rpId = rpIdOf(origin);
       return {
         challenge: issue(origin, 'create'),
@@ -136,6 +151,7 @@ export function createPasskeys(file: string | undefined) {
       };
     },
     registerVerify(origin: string, body: unknown, name: string) {
+      load();
       const b = body as { id?: unknown; response?: { clientDataJSON?: unknown; attestationObject?: unknown } };
       checkClient(fromB64u(b?.response?.clientDataJSON), origin, 'create');
       const att = decodeCBOR(fromB64u(b?.response?.attestationObject)).value;
@@ -153,11 +169,13 @@ export function createPasskeys(file: string | undefined) {
       return { ok: true, id, count: creds.filter(c => c.rpId === rpIdOf(origin)).length };
     },
     loginOptions(origin: string) {
+      load();
       const rpId = rpIdOf(origin);
       const allow = creds.filter(c => c.rpId === rpId).map(c => ({ type: 'public-key', id: c.id }));
       return { challenge: allow.length ? issue(origin, 'get') : '', rpId, allowCredentials: allow, userVerification: 'required', timeout: 120_000 };
     },
     loginVerify(origin: string, body: unknown) {
+      load();
       const b = body as { id?: unknown; response?: { clientDataJSON?: unknown; authenticatorData?: unknown; signature?: unknown } };
       const cred = creds.find(c => c.id === b?.id && c.rpId === rpIdOf(origin));
       if (!cred) throw new Error('unknown_passkey');
@@ -175,17 +193,30 @@ export function createPasskeys(file: string | undefined) {
       // a counter that does not move forward is a cloned authenticator; 0/0 means the authenticator keeps none
       if ((d.signCount || cred.signCount) && d.signCount <= cred.signCount) throw new Error('sign_count_replay');
       cred.signCount = d.signCount; save();
-      const now = Date.now();
-      for (const [k, exp] of sessions) if (exp <= now) sessions.delete(k);
-      if (sessions.size >= 256) throw Object.assign(new Error('too_many_sessions'), { status: 429 });
-      const token = 'mps1_' + randomBytes(32).toString('hex');
-      sessions.set(createHash('sha256').update(token).digest('hex'), now + 12 * 3600_000);
-      return { token, expiresIn: 12 * 3600 };
+      return openSession();
     },
+    // What a link carries instead of the key: it opens one page (its origin), once, within five minutes. Made by a
+    // session, it opens one that ends when that session ends, so passes cannot keep a session alive for ever.
+    makePass(to: string, bearer: string) {
+      const now = Date.now(), until = sessions.get(hash(bearer));
+      if (bearer.startsWith('mps1_') && !(until! > now)) throw new Error('operator_token_required');
+      for (const [k, p] of passes) if (p.expires <= now) passes.delete(k);
+      if (passes.size >= 64) throw Object.assign(new Error('too_many_passes'), { status: 429 });
+      const pass = 'mpa1_' + randomBytes(32).toString('hex');
+      passes.set(hash(pass), { to, expires: now + PASS_MS, until });
+      return { pass, expiresIn: PASS_MS / 1000 };
+    },
+    usePass(origin: string, pass: unknown) {
+      const k = typeof pass === 'string' ? hash(pass) : '', p = passes.get(k), now = Date.now();
+      if (!p || p.to !== origin || p.expires <= now || (p.until !== undefined && p.until <= now)) throw new Error('pass_invalid');
+      passes.delete(k);
+      return openSession(p.until);
+    },
+    until: (bearer: string) => sessions.get(hash(bearer)) ?? 1, // 1: long over
     // a Bearer value that is a live passkey session
     session(bearer: string) {
       if (!bearer.startsWith('mps1_')) return false;
-      const exp = sessions.get(createHash('sha256').update(bearer).digest('hex'));
+      const exp = sessions.get(hash(bearer));
       return !!exp && exp > Date.now();
     },
   };

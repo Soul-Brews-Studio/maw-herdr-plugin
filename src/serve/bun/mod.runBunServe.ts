@@ -7,34 +7,36 @@ import { BackendError } from './types.ts';
 import { HTTPError } from './serverTypes.ts';
 import { readServeConfig } from './mod.readServeConfig.ts';
 import { loopbackHost } from './mod.loopbackHost.ts';
-import { requestOrigin } from './mod.requestOrigin.ts';
+import { originAllowed, requestOrigin } from './mod.requestOrigin.ts';
 import { createAccessLog } from './mod.accessLog.ts';
 import { readJSON } from './mod.readJSON.ts';
 import { serveAPI } from './mod.serveAPI.ts';
 import { serveMCP } from './mod.serveMCP.ts';
 import { createPtySession } from './mod.createPtySession.ts';
 import { createSocketSession, type SocketData } from './mod.createSocketSession.ts';
+import { refuseTakenPort } from './mod.refuseTakenPort.ts';
 import { createPasskeys } from './mod.passkeys.ts';
 
 export async function runBunServe(args: string[]): Promise<number> {
   const config = readServeConfig(args);
+  await refuseTakenPort(config.hostname, config.port);
   const tokenHash = createHash('sha256').update(config.token).digest();
   const tokenConfigured = config.token.length > 0;
   // fingerprint / passkey unlock for the dashboards (mod.passkeys.ts); public keys next to the token file
   const passkeys = createPasskeys(config.tokenFile ? config.tokenFile + '.passkeys.json' : undefined);
   config.token = '';
-  const backend = createHerdrBackend(config.binary, config.wakeEngine, config.explicitWakeEngine);
+  const backend = createHerdrBackend(config.binary, config.wakeEngine, config.explicitWakeEngine, config.more);
   const shutdown = new AbortController();
   const started = Date.now();
   const delivery = createDeliveryDedup();
   const deliveryHistory = createDeliveryFeed();
-  const tickets = new Map<string, { origin: string; path: string; expires: number; readOnly?: boolean }>();
+  const tickets = new Map<string, { origin: string; path: string; expires: number; readOnly?: boolean; until?: number }>();
   const sockets = new Set<ServerWebSocket<SocketData>>();
   let connections = 0, requests = 0;
   const access = createAccessLog(!!config.accessLog);
 
   const server = Bun.serve<SocketData>({
-    hostname: config.hostname, port: config.port, development: false,
+    hostname: config.hostname, port: config.port, development: false, reusePort: false,
     maxRequestBodySize: 257 << 10, idleTimeout: 20,
     async fetch(request, instance) {
       const startedAt = performance.now();
@@ -76,7 +78,14 @@ export async function runBunServe(args: string[]): Promise<number> {
           if (suffix === '/auth/ws-ticket') return failure(501, 'engine_ws_ticket_not_supported');
           path = !suffix || suffix === '/' ? '/api/identity' : suffix === '/ws' || suffix === '/ws/pty' || suffix === '/health' ? suffix : '/api' + suffix;
         } else {
-          if (!loopbackHost(request.headers.get('host') || '')) return failure(403, 'host_not_allowed');
+          const host = (request.headers.get('host') || '').toLowerCase();
+          // tailscale serve picks its site by the TLS name and hands on whatever Host the client wrote, "localhost" too.
+          // These two headers it always sets itself, so a request that carries one did not come straight from here.
+          if (!loopbackHost(host) || request.headers.has('x-forwarded-for') || request.headers.has('x-forwarded-host')) {
+            if (!config.allowHosts?.includes(host)) return failure(403, 'host_not_allowed');
+            // tailscale serve sets this header itself and drops one that a client sends; a tagged device and a funnel have none.
+            if (!config.allowLogins?.includes((request.headers.get('tailscale-user-login') || '').toLowerCase())) return failure(403, 'login_not_allowed');
+          }
           origin = requestOrigin(request, config.allowOrigins ?? []);
           if (origin) { headers.set('Access-Control-Allow-Origin', origin); headers.set('Vary', 'Origin'); }
           if (request.method === 'OPTIONS') {
@@ -93,9 +102,9 @@ export async function runBunServe(args: string[]): Promise<number> {
             return new Response(null, { status: 204, headers });
           }
         }
-        const allowed = path === '/api/auth/ws-ticket' || path.startsWith('/api/auth/passkey/') || path === '/api/send' || path === '/api/wake' || path === '/api/worktrees/cleanup' ? ['POST'] : ['/api/asks', '/api/ui-state', '/api/feed'].includes(path) ? ['GET', 'POST'] : ['GET'];
+        const allowed = path === '/api/auth/ws-ticket' || path === '/api/auth/pass' || path === '/api/auth/pass/use' || path.startsWith('/api/auth/passkey/') || path === '/api/send' || path === '/api/wake' || path === '/api/worktrees/cleanup' ? ['POST'] : ['/api/asks', '/api/ui-state', '/api/feed'].includes(path) ? ['GET', 'POST'] : ['GET'];
         const methodError = () => { headers.set('Allow', allowed.join(', ')); return failure(405, 'method_not_allowed'); };
-        let readOnly = false;
+        let readOnly = false, until: number | undefined;
         if (path === '/ws' || path === '/ws/pty') {
           if (request.method !== 'GET') return methodError();
           if ((!config.engine && !origin) || request.url.includes('?')) return failure(400, 'websocket_request_invalid');
@@ -107,7 +116,7 @@ export async function runBunServe(args: string[]): Promise<number> {
             if (offers.length !== 2 || offers[0] !== 'maw.ws.v1') return failure(401, 'websocket_ticket_required');
             const ticket = tickets.get(offers[1]);
             if (!/^mwt1_[0-9a-f]{64}$/.test(offers[1]) || !ticket || ticket.origin !== origin || ticket.path !== path || ticket.expires <= Date.now()) return failure(401, 'websocket_ticket_invalid');
-            readOnly = !!ticket.readOnly;
+            readOnly = !!ticket.readOnly; until = ticket.until;
             tickets.delete(offers[1]); // Single-use, before upgrade, with no intervening await.
           }
           // Unreachable while the ticket route refuses read-only pty tickets; kept
@@ -115,7 +124,7 @@ export async function runBunServe(args: string[]): Promise<number> {
           if (path === '/ws/pty' && readOnly) return failure(401, 'operator_token_required_for_writes');
           if (connections >= 32) return failure(503, 'websocket_capacity_reached');
           if (offers.includes('maw.ws.v1')) headers.set('Sec-WebSocket-Protocol', 'maw.ws.v1');
-          if (instance.upgrade(request, { headers, data: { controller: new AbortController(), path, readOnly } })) {
+          if (instance.upgrade(request, { headers, data: { controller: new AbortController(), path, readOnly, until } })) {
             connections++;
             // A socket has no Response to carry a status, so the upgrade is
             // reported as the 101 it is; otherwise the busiest client on the
@@ -138,6 +147,23 @@ export async function runBunServe(args: string[]): Promise<number> {
         const sessionOk = !tokenOk && authorization.startsWith('Bearer ') && passkeys.session(authorization.slice(7));
         // --demo opens every write path for its window, exactly as a token would.
         const authenticated = tokenOk || sessionOk || !!config.demoWrites;
+        if (path === '/api/auth/pass' || path === '/api/auth/pass/use') {
+          if (config.engine || !tokenConfigured) return failure(404, 'not_found');
+          if (request.method !== 'POST') return methodError();
+          if (request.url.includes('?')) return failure(400, 'pass_request_invalid');
+          const making = path === '/api/auth/pass';
+          if (making && !tokenOk && !sessionOk) return failure(401, 'operator_token_required');
+          if (!making && !origin) return failure(400, 'pass_request_invalid');
+          const body = await readJSON(request, 1024, signal) as { to?: unknown; pass?: unknown } | null;
+          try {
+            if (!making) return json(passkeys.usePass(origin, body?.pass), 200, 'pass used');
+            if (typeof body?.to !== 'string' || !originAllowed(body.to, config.allowOrigins)) return failure(403, 'origin_not_allowed');
+            const made = passkeys.makePass(body.to, authorization.slice(7));
+            const host = request.headers.get('host')!.toLowerCase();
+            const here = !loopbackHost(host) ? `https://${host}` : config.allowHosts?.length ? `https://${config.allowHosts[0]}` : `http://${host}`;
+            return json({ ...made, link: `${body.to}/#${new URLSearchParams({ host: here, pass: made.pass })}` }, 200, 'pass made');
+          } catch (error) { const e = error as Error & { status?: number }; return failure(e.status ?? 401, e.message.slice(0, 40)); }
+        }
         if (path.startsWith('/api/auth/passkey/')) {
           const step = path.slice('/api/auth/passkey/'.length);
           if (config.engine || !tokenConfigured) return failure(404, 'not_found');
@@ -198,7 +224,7 @@ export async function runBunServe(args: string[]): Promise<number> {
           for (const [key, ticket] of tickets) if (ticket.expires <= now) tickets.delete(key);
           if (tickets.size >= 256) return failure(429, 'too_many_tickets');
           const value = 'mwt1_' + randomBytes(32).toString('hex');
-          tickets.set(value, { origin, path: body.path, expires: now + 30_000, readOnly: !!config.insecure && !authenticated });
+          tickets.set(value, { origin, path: body.path, expires: now + 30_000, readOnly: !!config.insecure && !authenticated, until: sessionOk ? passkeys.until(authorization.slice(7)) : undefined });
           return json({ protocol: 'maw.ws.v1', ticket: value });
         }
         return json(await serveAPI(request, path, config, backend, started, signal, delivery, deliveryHistory));
@@ -213,9 +239,14 @@ export async function runBunServe(args: string[]): Promise<number> {
     websocket: {
       maxPayloadLength: 64 << 10, backpressureLimit: 8 << 20, closeOnBackpressureLimit: true,
       perMessageDeflate: false, idleTimeout: 60,
-      open(ws) { sockets.add(ws); ws.data.session = ws.data.path === '/ws/pty' ? createPtySession(ws, backend) : createSocketSession(ws, backend); },
+      open(ws) {
+        sockets.add(ws);
+        // Let in by a session: gone when that session ends.
+        if (ws.data.until) ws.data.over = setTimeout(() => ws.close(1008, 'session over'), ws.data.until - Date.now());
+        ws.data.session = ws.data.path === '/ws/pty' ? createPtySession(ws, backend) : createSocketSession(ws, backend);
+      },
       message(ws, message) { ws.data.session?.message(message); },
-      close(ws) { ws.data.session?.close(); sockets.delete(ws); connections--; },
+      close(ws) { clearTimeout(ws.data.over); ws.data.session?.close(); sockets.delete(ws); connections--; },
     },
     error() { return Response.json({ error: 'request_failed' }, { status: 500, headers: { 'Cache-Control': 'no-store' } }); },
   });
@@ -249,6 +280,8 @@ export async function runBunServe(args: string[]): Promise<number> {
     const stop = async () => {
       if (shutdown.signal.aborted) return;
       shutdown.abort(); tickets.clear();
+      // Told to stop means gone: whatever still holds the process after 5 s (its children were killed above) goes with it.
+      setTimeout(() => { console.error('maw herdr serve: something still held the server 5 s after it was told to stop; it ends now.'); process.exit(0); }, 5000).unref();
       for (const socket of sockets) { socket.data.session?.close(); socket.close(1001, 'server shutting down'); }
       let force: ReturnType<typeof setTimeout> | undefined;
       const forced = new Promise<void>(done => {
