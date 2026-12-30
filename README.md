@@ -502,16 +502,18 @@ input box cannot be read first, nothing is typed (`503`).
 
 | Field | Meaning |
 |---|---|
-| `name` | the agent's own name in herdr, else the pane's label, else the repository. A second one of the same name carries its topic (`tide-oracle · Water level`) or a number, because a page may find agents by name |
+| `name` | the agent's own name in herdr, else the pane's label, else the repository. A second one of the same name carries its topic (`tide-oracle · Water level`) or a number, because a page may find agents by name. Such a name stays as it was given; the topic of now is in `topic` |
 | `status` | herdr's word, except that a stopped agent showing a question with boxes to tick is `blocked`; herdr calls that `done` |
 | `topic`, `id` | what it is about (its terminal title), the id of its conversation |
 | `since` | epoch seconds of the last change of state; absent when this server did not see it happen |
-| `host`, `source`, `readOnly` | on the session (and in the rows of `/api/agents`), only for another computer (`--more`) |
+| `host`, `source`, `readOnly` | on the session (and in the rows of `/api/agents`, where `node` names that computer too), only for another computer (`--more`) |
 
 All but `name` and `status` are optional. A `blocked` agent reaches the feed as a `Notification` that ends in
 `waiting for your input`, and a page that opens later is told again about everyone who still waits. Words sent to an
-agent that waits are refused (`target_blocked`) over HTTP and `/ws`, with the Enter that follows them; a single key is
-let through, because that is how a person answers. Nothing runs while no page is open.
+agent that waits are refused (`target_blocked`) over HTTP and `/ws`, with the Enter that follows them. What
+answers a question is let through over `/ws`: a digit, `y`, `n`, space, Esc, an arrow, or Enter by itself. An Enter within
+a second of other text is taken for the end of that text, and a key sent with `force` goes in without its Enter.
+Nothing runs while no page is open.
 
 ### Other computers, only to look at (`--more`)
 
@@ -524,7 +526,8 @@ reads it), runs at most every 5 s and only while a page asks. Rows of the comput
 ```
 
 `state` is `waiting`, `working`, `finished` or `free`. These sessions are in the list to look at and nowhere else:
-captures, send, wake and worktree cleanup only know this computer. A list that fails is dropped after 30 s.
+captures, send, wake and worktree cleanup only know this computer. A list that fails is dropped after 30 s, and the server's log says so once.
+A row whose conversation already runs here is left out.
 
 ### A door for a tablet (`--allow-host`, `--allow-login`)
 
@@ -538,13 +541,23 @@ maw herdr serve --token-file ~/.maw-herdr-token --listen 127.0.0.1:3457 \
 ```
 
 `tailscale serve` puts the login into `Tailscale-User-Login` and drops one that a client sends. A tagged device and
-anything through a funnel has none and is refused. Either flag without the other is an error, and so is either one
+anything through a funnel has none and is refused. A request that came through any proxy (`X-Forwarded-For`,
+`X-Forwarded-Host`) is never taken for one from this computer, whatever `Host` it names. Either flag without the other is an error, and so is either one
 without a key.
 
+If a server already runs with this key file, add the two flags to that one instead of starting a second. On the tablet,
+open <https://god.buildwithoracle.com>, enter `https://<name>:8443` and the key once, then register the fingerprint; from
+then on the fingerprint is enough. God is let in as it is; other pages (Bridge, Village, Town) need
+`--allow-origin https://…` in the command. To close the door: `tailscale serve --https=8443 off`; it stays open after the
+server has stopped.
+
+Two servers may share a key file and so its passkeys, but only when both run this version: an older one keeps the list it
+read at its start and writes that back at the next login.
+
 A link never carries the key. `POST /api/auth/pass {"to":"https://god.buildwithoracle.com"}` with the key (or a
-session) answers a `pass` and a `link` with it: for that page only, once, within five minutes. The page turns it into a
+session) answers a `pass` and a `link` with it: for that page only, once, within five minutes. A page turns it into a
 session with `POST /api/auth/pass/use {"pass":"…"}`. Such a session lasts 12 hours at most, cannot add a passkey, and
-passes it makes end with it.
+its sockets and the passes it makes end with it. No page reads such a link yet; until one does, enter the key as above.
 
 ### MCP at `/mcp` (`--mcp`)
 

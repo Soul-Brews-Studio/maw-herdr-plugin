@@ -35,7 +35,7 @@ export async function serveAPI(request: Request, path: string, config: ServeConf
       return { captures: await backend.captureBatch(targets, signal) };
     }
     case '/api/agent': case '/api/agents': {
-      const agents = (await backend.fleet(signal)).flatMap(session => session.windows.map(window => ({ node: config.node,
+      const agents = (await backend.fleet(signal)).flatMap(session => session.windows.map(window => ({ node: session.host ?? config.node,
         session: session.name, window: String(window.index), oracle: window.name, state: window.status === 'working' ? 'active' : 'idle', pid: null,
         status: window.agent ? window.status : 'unknown', agent: window.agent ?? null, topic: window.topic, since: window.since, host: session.host, readOnly: session.readOnly })));
       return { agents, count: agents.length, node: config.node };

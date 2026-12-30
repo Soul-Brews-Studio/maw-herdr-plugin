@@ -6,8 +6,8 @@
   their own name, their pane's label or their repository instead of `claude`; sessions and `/api/agents` gain `topic`,
   `id`, `since`, and `/api/agents` gains `status` and `agent`. `blocked` is a `Notification` in the feed and is repeated
   to a page that opens later; a question with boxes, which herdr calls `done`, counts as `blocked`. Words over `/ws` to
-  an agent that waits are refused (`target_blocked`), single keys pass. A taken port stops the start instead of sharing
-  it. `--more "COMMAND"` shows other computers read only. `--allow-host` with `--allow-login` lets one tailnet name and
+  an agent that waits are refused (`target_blocked`) with the Enter behind them, keys that answer pass. The port is not
+  shared any more, and a taken one stops the start. `--more "COMMAND"` shows other computers read only. `--allow-host` with `--allow-login` lets one tailnet name and
   its people in; `POST /api/auth/pass` makes a one-page, one-use, five-minute pass for links. Previews carry up to 30
   rows instead of 15. A server told to stop is gone after 5 s at the latest.
 - `machine`: several at once (#149). `park`, `restore` and `a` split names on commas (`a,b` is `a b`). `machine a`

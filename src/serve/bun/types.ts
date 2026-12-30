@@ -20,7 +20,7 @@ export interface Backend {
   capture(target: string, lines: number, signal?: AbortSignal): Promise<string>;
   captureBatch(targets: Record<string, number>, signal?: AbortSignal): Promise<Record<string, string>>;
   wake(target: string, signal?: AbortSignal, task?: string): Promise<"ready" | "already-awake" | "launched">;
-  sendLiteral(target: string, text: string, enter: boolean, signal?: AbortSignal): Promise<void>;
+  sendLiteral(target: string, text: string, enter: boolean, signal?: AbortSignal, endsWords?: boolean): Promise<void>;
   inbox?(target: string, text: string, serverRoot: string, from: string, signal?: AbortSignal): Promise<string>;
   send(target: string, text: string, signal?: AbortSignal): Promise<SendReceipt>;
   openTerminal(target: string, cols: number, rows: number, output: (bytes: Buffer) => void, signal: AbortSignal): Promise<Terminal>;

@@ -33,19 +33,28 @@ function repository(cwd: string): string {
  * No two agents under one name: a page that hears "tide is at work" looks the agent up by name, and takes "tide" and
  * "tide-oracle" for the same. The second one says what it is about, or gets a number. Shells keep their names.
  */
-export function nameApart(sessions: Session[]): void {
+export function nameApart(sessions: Session[], given = new Map<string, { own: string; name: string }>()): void {
   const key = (name: string) => name.toLowerCase().replace(/-oracle$/, "");
   const windows = sessions.flatMap(session => session.windows);
   const taken = new Set(windows.filter(window => !window.agent).map(window => key(window.name)));
+  // A conversation keeps the name it was given: its topic changes with the work, and a page files questions by name.
+  const kept = new Set<unknown>(), next: typeof given = new Map();
   for (const window of windows) {
-    if (!window.agent) continue;
+    const before = window.agent && window.id ? given.get(window.id) : undefined;
+    if (!before || before.own !== window.name || taken.has(key(before.name))) continue;
+    window.name = before.name; taken.add(key(before.name)); kept.add(window); next.set(window.id!, before);
+  }
+  for (const window of windows) {
+    if (!window.agent || kept.has(window)) continue;
     const own = window.name;
     if (taken.has(key(own)) && window.topic && key(window.topic) !== key(own)) window.name = `${own} · ${[...window.topic].slice(0, 32).join("").trim()}`;
     for (let n = 2; taken.has(key(window.name)); n++) window.name = `${own} ${n}`;
     taken.add(key(window.name));
+    if (window.id && !next.has(window.id)) next.set(window.id, { own, name: window.name });
   }
+  given.clear(); for (const [id, name] of next) given.set(id, name);
 }
-export async function readRoster(run: RunHerdr, signal: AbortSignal): Promise<Roster> {
+export async function readRoster(run: RunHerdr, signal: AbortSignal, given?: Map<string, { own: string; name: string }>): Promise<Roster> {
   const result: Roster = { runningSessions: [], sessions: [], targets: new Map() };
   const list = unwrap(await run(["session", "list", "--json"], signal));
   if (!Array.isArray(list.sessions)) invalid("invalid herdr session list");
@@ -100,6 +109,6 @@ export async function readRoster(run: RunHerdr, signal: AbortSignal): Promise<Ro
     }
   }
   result.sessions.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-  nameApart(result.sessions);
+  nameApart(result.sessions, given);
   return result;
 }

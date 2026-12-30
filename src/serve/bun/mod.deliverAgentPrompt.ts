@@ -69,6 +69,8 @@ export async function deliverAgentPrompt(run: RunHerdr, target: string, text: st
     throw new BackendError('target_changed', `pane ${id} changed between resolution and delivery`, agents);
   }
   if (fresh.pane.status === 'blocked') throw new BackendError('target_blocked', `agent in ${id} is blocked waiting for its own input`, inspect);
+  // Something moved since the look at the screen: look again.
+  if ((fresh.pane.seq !== pane.pane.seq || fresh.pane.status !== pane.pane.status) && asksOnScreen(visibleText(await read(), true))) throw new BackendError('target_blocked', `agent in ${id} is blocked waiting for its own input`, inspect);
   await run(['--session', session, 'agent', 'prompt', id, text], signal);
 
   // herdr has the prompt now. Everything below only observes; a failure here

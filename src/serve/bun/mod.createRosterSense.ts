@@ -33,9 +33,10 @@ export function createRosterSense(run: RunHerdr) {
         const due = me.asks ? now - me.lookedAt >= STILL_ASKS_MS : me.looks < 2 && now - me.lookedAt >= SECOND_LOOK_MS;
         if (due) looks.push(async signal => {
           let screen: string | undefined;
+          me.looks++; me.lookedAt = Date.now(); // before the read: a screen that never answers must not stop the others
           try { screen = await run(['--session', target.session, 'pane', 'read', target.pane.id, '--source', 'visible', '--lines', '60', '--format', 'text'], signal); }
           catch (error) { if (signal.aborted) throw error; /* an unreadable screen changes nothing */ }
-          me.looks++; me.lookedAt = Date.now();
+          me.lookedAt = Date.now();
           if (screen !== undefined) me.asks = asksOnScreen(screen);
         });
         if (me.asks) window.status = 'blocked';

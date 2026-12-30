@@ -17,7 +17,10 @@ fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(a) + '\\n');
 if (a[0] === 'session') console.log(JSON.stringify({ sessions: [{ name: 'home', running: true }] }));
 else if (a[2] === 'api') console.log(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
 else if (a[2] === 'pane' && a[3] === 'read') process.stdout.write(JSON.parse(fs.readFileSync(${JSON.stringify(screens)}, 'utf8'))[a[4]] ?? 'plain screen\\n');
-else if (a[2] === 'pane' || a[2] === 'agent') console.log('{}');
+else if (a[2] === 'pane' || a[2] === 'agent') {
+  if (a[5] === 'sail out') { const s = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8')); s.result.snapshot.panes.find(p => p.pane_id === a[4]).agent_status = 'blocked'; fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(s)); }
+  console.log('{}');
+}
 else process.exit(9);
 `, { mode: 0o700 });
 writeFileSync(file('list'), `#!${process.execPath}
@@ -40,7 +43,7 @@ const BOXES = ' Which fruit?\n ❯ 1. [ ] Mango\n   2. [✔] Durian\n      Submi
 writeFileSync(screens, '{}');
 writeFileSync(more, JSON.stringify({ computers: [
   { name: 'studio', here: true, answers: true, teams: [{ account: 'you', name: 'home', sessions: [{ id: 'talk-1', oracle: 'Harbor', state: 'working' }] }] },
-  { name: 'attic', here: false, answers: true, teams: [{ account: 'you', name: 'default', sessions: [{ id: 'far-1', oracle: 'Harbor', state: 'waiting', about: 'Two pumps' }, { id: 'far-2', oracle: 'Quill', state: 'working', about: '' }] }] },
+  { name: 'attic', here: false, answers: true, teams: [{ account: 'you', name: 'default', sessions: [{ id: 'far-1', oracle: 'Harbor', state: 'waiting', about: 'Two\u202epumps' }, { id: 'talk-2', oracle: 'Lantern', state: 'working' }, { id: 'far-2', oracle: 'Quill', state: 'working', about: '' }] }] },
   { name: 'shed', here: false, answers: false, teams: [{ account: 'you', name: 'default', sessions: [{ id: 'far-3', oracle: 'Ember', state: 'working' }] }] }] }));
 
 const env = { ...process.env };
@@ -97,6 +100,8 @@ try {
   // 5. A second server on the same port says so and stops; the first one goes on.
   await refused([...base, '--listen', new URL(url).host], /is taken: another server answers there/, new RegExp(`\\n {2}lsof -nP -iTCP:${new URL(url).port} `));
 
+  assert.throws(() => Bun.serve({ hostname: '127.0.0.1', port: +new URL(url).port, development: false, reusePort: true, fetch: () => new Response() }), 'nobody shares the port and gets the key');
+
   // 1. Names; 2. who waits, in the HTTP answers.
   let list = windows(await http(url, '/api/sessions'));
   assert.deepEqual([1, 2, 3, 4, 5, 6].map(n => list[`${here}:${n}`].name), ['harbor', 'lantern', 'tide-oracle', 'tide-oracle · แผนที่เดินป่า', 'tide-oracle photos', 'w1:p6']);
@@ -112,6 +117,7 @@ try {
   const agents = (await http(url, '/api/agents')).agents, row = window => agents.find(a => a.session === here && a.window === window);
   assert.deepEqual([row('5').state, row('5').status, row('1').state, row('1').topic, row('6').agent], ['idle', 'blocked', 'active', 'Counting boats', null]);
   assert.equal(agents.find(a => a.oracle === 'Quill').host, 'attic');
+  assert.equal(agents.find(a => a.oracle === 'Quill').node, 'attic'); assert.notEqual(row('1').node, 'attic');
   const far = `${attic.name}:${attic.windows[0].index}`;
   assert.deepEqual(Object.keys((await http(url, '/api/captures')).captures).length, 6);
   await http(url, '/api/capture?target=' + encodeURIComponent(far), { status: 400 });
@@ -144,11 +150,28 @@ try {
     await deadline((async () => { while (page.frames.filter(f => f.error === 'target_blocked').length < count + 2) await sleep(20); })(), 'refusals');
     assert.equal((await http(url, '/api/send', { method: 'POST', body: { target: `${here}:${n}`, text: 'hello' }, status: 409 })).error, 'target_blocked');
   }
-  page.send({ type: 'send', target: `${here}:5`, text: '1', force: true });
-  await deadline((async () => { while (page.frames.filter(f => f.error === 'target_blocked').length < 5) await sleep(20); })(), 'a key with Enter');
+  const refusals = () => page.frames.filter(f => f.error === 'target_blocked').length;
+  const refuses = async (target, text, options) => { const count = refusals(); page.send({ type: 'send', target, text, ...options }); await deadline((async () => { while (refusals() === count) await sleep(20); })(), 'refusal of ' + JSON.stringify(text)); };
+  // God's card sends a slash command letter by letter, and its Terminal page sends words with force.
+  for (const text of ['/', 'g', 'o', 'a', 'l', ' ', '2', '\r']) await refuses(`${here}:5`, text);
+  await refuses(`${here}:5`, 'yes please', { force: true });
   assert.equal(typed().length, before, 'nothing was typed');
+  // God's Terminal page sends every key with force, that is with Enter: the key goes in, the Enter stays out.
+  await sleep(2100); // after refused letters, digits rest for two seconds
+  for (const text of ['1', '\x1b', '\x1b[A']) { page.send({ type: 'send', target: `${here}:5`, text, force: true }); await page.until(f => f.type === 'sent' && f.text === text, 'a key with force'); }
+  assert.deepEqual(typed().slice(before).map(a => a.slice(3)), ['1', '\x1b', '\x1b[A'].map(text => ['send-text', 'w1:p5', text]));
   for (const text of ['2', '\x1b[B']) { page.send({ type: 'send', target: `${here}:5`, text }); await page.until(f => f.type === 'sent' && f.text === text, 'a single key'); }
   page.send({ type: 'send', target: `${here}:3`, text: 'hello there' }); await page.until(f => f.type === 'sent' && f.text === 'hello there', 'words to one at rest');
+  // The Enter a page sends by itself behind an answer of one letter, or behind words when the question came in between.
+  const enters = () => typed().filter(a => a[5] === '\r').length, none = enters();
+  page.send({ type: 'send', target: `${here}:5`, text: 'n' }); await refuses(`${here}:5`, '\r'); await page.until(f => f.type === 'sent' && f.text === 'n', 'an answer of one letter');
+  page.send({ type: 'send', target: `${here}:3`, text: 'sail out' }); await refuses(`${here}:3`, '\r'); await page.until(f => f.type === 'sent' && f.text === 'sail out', 'words before the question');
+  assert.equal(enters(), none, 'no Enter reached a question');
+  await sleep(2100); page.send({ type: 'send', target: `${here}:3`, text: '\r' }); await page.until(f => f.type === 'sent' && f.text === '\r', 'an Enter of its own'); assert.equal(enters(), none + 1);
+  // A name that was given stays while the topic moves on: pages file questions by name.
+  panes[3].terminal_title_stripped = 'Harbour lights'; save();
+  const moved = windows((await page.until(f => f.type === 'sessions' && windows(f.sessions)[`${here}:4`].topic === 'Harbour lights', 'a new topic')).sessions)[`${here}:4`];
+  assert.equal(moved.name, 'tide-oracle · แผนที่เดินป่า');
   // A question that was cancelled is over, though herdr's state never moved.
   writeFileSync(screens, '{}'); const mark = page.frames.length;
   await deadline((async () => { while (!page.frames.slice(mark).some(f => f.type === 'sessions' && windows(f.sessions)[`${here}:1`].status === 'done')) await sleep(50); })(), 'the end of the question');
@@ -164,7 +187,9 @@ try {
   const mine = { Host: name, 'Tailscale-User-Login': 'you@example.com' };
   await http(url, '/api/identity', { headers: mine });
   await http(url, '/api/identity', { headers: mine, auth: '', status: 401 });
-  for (const [headers, error] of [[{ Host: name }, 'login_not_allowed'], [{ ...mine, 'Tailscale-User-Login': 'other@example.com' }, 'login_not_allowed'], [{ ...mine, Host: 'other.example.ts.net:8443' }, 'host_not_allowed'], [{ ...mine, Host: 'studio.example.ts.net' }, 'host_not_allowed']]) {
+  for (const [headers, error] of [[{ Host: name }, 'login_not_allowed'], [{ ...mine, 'Tailscale-User-Login': 'other@example.com' }, 'login_not_allowed'], [{ ...mine, Host: 'other.example.ts.net:8443' }, 'host_not_allowed'], [{ ...mine, Host: 'studio.example.ts.net' }, 'host_not_allowed'],
+    // The proxy hands on the Host a client wrote; what it adds itself gives it away.
+    ...['127.0.0.1', 'localhost', '[::1]'].flatMap(Host => ['X-Forwarded-For', 'X-Forwarded-Host'].map(by => [{ Host, [by]: '100.64.0.9' }, 'host_not_allowed']))]) {
     assert.equal((await http(url, '/api/identity', { headers, status: 403 })).error, error);
   }
   await http(url, '/api/identity', { headers: { ...mine, Origin: 'https://stranger.example' }, status: 403 });
@@ -177,6 +202,10 @@ try {
   await http(url, '/api/sessions', { headers: mine, auth: session.token });
   await http(url, '/api/auth/passkey/register/options', { method: 'POST', headers: { ...mine, Origin: village }, auth: session.token, status: 401 });
   const onward = await use((await make(bridge, { auth: session.token })).pass, bridge); assert.ok(onward.expiresIn <= session.expiresIn, 'a session cannot prolong itself');
+
+  // A mistake in --more is said once.
+  const wrong = launch(...base, '--listen', '127.0.0.1:0', '--more', 'no-such-command list'); await http(await deadline(wrong.url, 'startup'), '/api/sessions');
+  await deadline((async () => { while (!/--more "no-such-command" gave no list/.test(wrong.log)) await sleep(20); })(), 'a word about --more'); wrong.child.kill('SIGTERM');
 
   // 9. Told to stop with a page open and the list command under way, it stops.
   await open(url); await sleep(300); server.child.kill('SIGTERM');

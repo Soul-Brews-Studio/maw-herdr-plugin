@@ -2,7 +2,7 @@ import type { ServerWebSocket } from 'bun';
 import { BackendError, type Backend } from './types.ts';
 import { validateCommand, type Command } from './mod.validateCommand.ts';
 
-export interface SocketData { controller: AbortController; path?: string; readOnly?: boolean; session?: { close(): void; message(value: string | Buffer): void } }
+export interface SocketData { controller: AbortController; path?: string; readOnly?: boolean; until?: number; over?: ReturnType<typeof setTimeout>; session?: { close(): void; message(value: string | Buffer): void } }
 
 export function createSocketSession(ws: ServerWebSocket<SocketData>, backend: Backend) {
   const signal = ws.data.controller.signal;
@@ -11,7 +11,7 @@ export function createSocketSession(ws: ServerWebSocket<SocketData>, backend: Ba
   let available = new Set<string>();
   // Other computers: a page may choose one, but herdr here cannot read it, so it gets a line of words instead.
   let elsewhere = new Map<string, string>();
-  let refused = { target: '', at: 0 };
+  let refused = { target: '', at: 0, letters: false }, typed = { target: '', at: 0 };
   let previews = new Map<string, string>();
   const previewSent = new Set<string>();
   let chain: Promise<void> = Promise.resolve();
@@ -86,7 +86,7 @@ export function createSocketSession(ws: ServerWebSocket<SocketData>, backend: Ba
     }
     if (Object.keys(changed).length) write({ type: 'previews', data: changed });
   };
-  const command = async (body: Command) => {
+  const command = async (body: Command, arrived: number) => {
     switch (body.type) {
       case 'select': case 'subscribe':
         if (!body.target || Buffer.byteLength(body.target) > 1024 || (body.scope && !['main', 'preview'].includes(body.scope))) { error('subscription_invalid'); return; }
@@ -114,11 +114,21 @@ export function createSocketSession(ws: ServerWebSocket<SocketData>, backend: Ba
         if (body.inbox || body.attachments?.length) { error('send_options_not_supported'); return; }
         // A page sends its reply as words and, a moment later, Enter. When the words were refused, that Enter would
         // choose whatever answer is marked.
-        if (/^[\r\n]*$/.test(text) && refused.target === target && Date.now() - refused.at < 2000) { error('target_blocked'); return; }
-        try { await backend.sendLiteral(target, text, body.force === true, signal); }
+        const enter = /^[\r\n]*$/.test(text), printable = !enter && text >= ' ';
+        // God's card sends a slash command letter by letter: after a refused letter the rest of it is refused too, digits
+        // and spaces included. A digit after refused words is somebody's answer and passes.
+        if (refused.target === target && arrived - refused.at < 2000 && (enter || (printable && refused.letters))) {
+          if (printable) refused.at = Date.now();
+          error('target_blocked'); return;
+        }
+        // The question may also come between the accepted words and their Enter, so that Enter counts as words.
+        const follows = enter && typed.target === target && arrived - typed.at < 1000;
+        if (printable) typed = { target, at: arrived };
+        try { await backend.sendLiteral(target, text, body.force === true, signal, follows); }
         catch (reason) {
+          // Whatever went wrong, the words are not there, so their Enter must not go either.
+          refused = { target, at: Date.now(), letters: printable && /^[^0-9 ]$/u.test(text) };
           if (!(reason instanceof BackendError) || reason.code !== 'target_blocked') { error('send_failed'); return; }
-          refused = { target, at: Date.now() };
           error('target_blocked'); return;
         }
         write({ type: 'sent', ok: true, target, text, state: 'accepted' }); return;
@@ -149,6 +159,7 @@ export function createSocketSession(ws: ServerWebSocket<SocketData>, backend: Ba
     let body: Command;
     try { body = validateCommand(JSON.parse(value), true); }
     catch { ws.close(1008, 'invalid command JSON'); close(); return; }
-    enqueue(() => command(body));
+    const arrived = Date.now();
+    enqueue(() => command(body, arrived));
   } };
 }

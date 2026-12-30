@@ -30,13 +30,13 @@ export async function runBunServe(args: string[]): Promise<number> {
   const started = Date.now();
   const delivery = createDeliveryDedup();
   const deliveryHistory = createDeliveryFeed();
-  const tickets = new Map<string, { origin: string; path: string; expires: number; readOnly?: boolean }>();
+  const tickets = new Map<string, { origin: string; path: string; expires: number; readOnly?: boolean; until?: number }>();
   const sockets = new Set<ServerWebSocket<SocketData>>();
   let connections = 0, requests = 0;
   const access = createAccessLog(!!config.accessLog);
 
   const server = Bun.serve<SocketData>({
-    hostname: config.hostname, port: config.port, development: false,
+    hostname: config.hostname, port: config.port, development: false, reusePort: false,
     maxRequestBodySize: 257 << 10, idleTimeout: 20,
     async fetch(request, instance) {
       const startedAt = performance.now();
@@ -79,7 +79,9 @@ export async function runBunServe(args: string[]): Promise<number> {
           path = !suffix || suffix === '/' ? '/api/identity' : suffix === '/ws' || suffix === '/ws/pty' || suffix === '/health' ? suffix : '/api' + suffix;
         } else {
           const host = (request.headers.get('host') || '').toLowerCase();
-          if (!loopbackHost(host)) {
+          // tailscale serve picks its site by the TLS name and hands on whatever Host the client wrote, "localhost" too.
+          // These two headers it always sets itself, so a request that carries one did not come straight from here.
+          if (!loopbackHost(host) || request.headers.has('x-forwarded-for') || request.headers.has('x-forwarded-host')) {
             if (!config.allowHosts?.includes(host)) return failure(403, 'host_not_allowed');
             // tailscale serve sets this header itself and drops one that a client sends; a tagged device and a funnel have none.
             if (!config.allowLogins?.includes((request.headers.get('tailscale-user-login') || '').toLowerCase())) return failure(403, 'login_not_allowed');
@@ -102,7 +104,7 @@ export async function runBunServe(args: string[]): Promise<number> {
         }
         const allowed = path === '/api/auth/ws-ticket' || path === '/api/auth/pass' || path === '/api/auth/pass/use' || path.startsWith('/api/auth/passkey/') || path === '/api/send' || path === '/api/wake' || path === '/api/worktrees/cleanup' ? ['POST'] : ['/api/asks', '/api/ui-state', '/api/feed'].includes(path) ? ['GET', 'POST'] : ['GET'];
         const methodError = () => { headers.set('Allow', allowed.join(', ')); return failure(405, 'method_not_allowed'); };
-        let readOnly = false;
+        let readOnly = false, until: number | undefined;
         if (path === '/ws' || path === '/ws/pty') {
           if (request.method !== 'GET') return methodError();
           if ((!config.engine && !origin) || request.url.includes('?')) return failure(400, 'websocket_request_invalid');
@@ -114,7 +116,7 @@ export async function runBunServe(args: string[]): Promise<number> {
             if (offers.length !== 2 || offers[0] !== 'maw.ws.v1') return failure(401, 'websocket_ticket_required');
             const ticket = tickets.get(offers[1]);
             if (!/^mwt1_[0-9a-f]{64}$/.test(offers[1]) || !ticket || ticket.origin !== origin || ticket.path !== path || ticket.expires <= Date.now()) return failure(401, 'websocket_ticket_invalid');
-            readOnly = !!ticket.readOnly;
+            readOnly = !!ticket.readOnly; until = ticket.until;
             tickets.delete(offers[1]); // Single-use, before upgrade, with no intervening await.
           }
           // Unreachable while the ticket route refuses read-only pty tickets; kept
@@ -122,7 +124,7 @@ export async function runBunServe(args: string[]): Promise<number> {
           if (path === '/ws/pty' && readOnly) return failure(401, 'operator_token_required_for_writes');
           if (connections >= 32) return failure(503, 'websocket_capacity_reached');
           if (offers.includes('maw.ws.v1')) headers.set('Sec-WebSocket-Protocol', 'maw.ws.v1');
-          if (instance.upgrade(request, { headers, data: { controller: new AbortController(), path, readOnly } })) {
+          if (instance.upgrade(request, { headers, data: { controller: new AbortController(), path, readOnly, until } })) {
             connections++;
             // A socket has no Response to carry a status, so the upgrade is
             // reported as the 101 it is; otherwise the busiest client on the
@@ -222,7 +224,7 @@ export async function runBunServe(args: string[]): Promise<number> {
           for (const [key, ticket] of tickets) if (ticket.expires <= now) tickets.delete(key);
           if (tickets.size >= 256) return failure(429, 'too_many_tickets');
           const value = 'mwt1_' + randomBytes(32).toString('hex');
-          tickets.set(value, { origin, path: body.path, expires: now + 30_000, readOnly: !!config.insecure && !authenticated });
+          tickets.set(value, { origin, path: body.path, expires: now + 30_000, readOnly: !!config.insecure && !authenticated, until: sessionOk ? passkeys.until(authorization.slice(7)) : undefined });
           return json({ protocol: 'maw.ws.v1', ticket: value });
         }
         return json(await serveAPI(request, path, config, backend, started, signal, delivery, deliveryHistory));
@@ -237,9 +239,14 @@ export async function runBunServe(args: string[]): Promise<number> {
     websocket: {
       maxPayloadLength: 64 << 10, backpressureLimit: 8 << 20, closeOnBackpressureLimit: true,
       perMessageDeflate: false, idleTimeout: 60,
-      open(ws) { sockets.add(ws); ws.data.session = ws.data.path === '/ws/pty' ? createPtySession(ws, backend) : createSocketSession(ws, backend); },
+      open(ws) {
+        sockets.add(ws);
+        // Let in by a session: gone when that session ends.
+        if (ws.data.until) ws.data.over = setTimeout(() => ws.close(1008, 'session over'), ws.data.until - Date.now());
+        ws.data.session = ws.data.path === '/ws/pty' ? createPtySession(ws, backend) : createSocketSession(ws, backend);
+      },
       message(ws, message) { ws.data.session?.message(message); },
-      close(ws) { ws.data.session?.close(); sockets.delete(ws); connections--; },
+      close(ws) { clearTimeout(ws.data.over); ws.data.session?.close(); sockets.delete(ws); connections--; },
     },
     error() { return Response.json({ error: 'request_failed' }, { status: 500, headers: { 'Cache-Control': 'no-store' } }); },
   });

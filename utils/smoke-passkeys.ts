@@ -43,7 +43,7 @@ const client = (type: string, challenge: string, o = origin) => Buffer.from(JSON
 
 const dir = mkdtempSync(join(tmpdir(), 'passkeys-'));
 const file = join(dir, 'token.passkeys.json');
-const pk = createPasskeys(file);
+const pk = createPasskeys(file), beside = createPasskeys(file); // a second server with the same key file
 
 check('CBOR round trip', (decodeCBOR(new Uint8Array(cbor(new Map([['a', 1]])))).value as Map<string, number>).get('a') === 1);
 check('no passkeys: login options carry no challenge', pk.loginOptions(origin).challenge === '' && pk.count(origin) === 0);
@@ -60,6 +60,7 @@ throws('register from another origin', () => pk.registerVerify(origin, attestati
 throws('register with a made-up challenge', () => pk.registerVerify(origin, attestation(0x45, 'AAAA'), 't'), 'challenge_invalid');
 const reg = pk.registerVerify(origin, attestation(0x45, ro.challenge), 'test');
 check('register verifies and stores', reg.ok === true && pk.count(origin) === 1);
+check('a second server on the same key file sees it without a restart', beside.loginOptions(origin).allowCredentials.length === 1);
 check('stored 0600', (statSync(file).mode & 0o777) === 0o600);
 throws('a challenge is single use', () => pk.registerVerify(origin, attestation(0x45, ro.challenge), 't'), 'challenge_invalid');
 
@@ -76,6 +77,8 @@ check('login options list the passkey', lo.allowCredentials.length === 1 && lo.c
 const out = pk.loginVerify(origin, assertion(lo.challenge));
 check('login verifies and mints a session', /^mps1_[0-9a-f]{64}$/.test(out.token) && pk.session(out.token));
 check('a made-up session is refused', !pk.session('mps1_' + '0'.repeat(64)) && !pk.session(out.token.slice(0, -1) + 'x'));
+check('a session makes a pass', pk.usePass('https://a.example', pk.makePass('https://a.example', out.token).pass).expiresIn > 0);
+throws('a session that is gone makes no pass', () => pk.makePass('https://a.example', 'mps1_' + '0'.repeat(64)), 'operator_token_required');
 const other = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
 throws('login signed by another key', () => pk.loginVerify(origin, assertion(pk.loginOptions(origin).challenge, origin, 0x05, other)), 'bad_signature');
 throws('login without user verification', () => pk.loginVerify(origin, assertion(pk.loginOptions(origin).challenge, origin, 0x01)), 'user_not_verified');
