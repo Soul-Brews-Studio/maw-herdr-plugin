@@ -136,11 +136,19 @@ session_open() { # $1 = uuid → true when an interactive or background claude h
   claude agents --json 2>/dev/null | jq -e --arg u "$1" 'any(.[]?; .sessionId == $u)' >/dev/null 2>&1
 }
 
-pane_for() { # $1 = worktree → a pane sitting in it with NO agent (safe to type a command into), else a new one
-  local p any out
-  p=$(herdr pane list 2>/dev/null | jq -r --arg d "$1" '
-        [.result.panes[]? | select(.cwd == $d or .foreground_cwd == $d)
-         | select((.agent_status // "unknown") == "unknown")] | .[0].pane_id // empty')
+idle_shell() { # $1 = pane → true when only its shell is there, waiting at the prompt
+  herdr pane process-info --pane "$1" 2>/dev/null \
+    | jq -e '.result.process_info | .shell_pid != null and .foreground_process_group_id == .shell_pid' >/dev/null 2>&1
+}
+
+pane_for() { # $1 = worktree → an idle shell sitting in it (safe to type a command into), else a new pane. "No agent" is not
+  # enough: a web server or an editor there took the line as its input, and nothing started (people-oracle, 2027-01-01)
+  local p="" any out c
+  for c in $(herdr pane list 2>/dev/null | jq -r --arg d "$1" '
+        .result.panes[]? | select(.cwd == $d or .foreground_cwd == $d)
+         | select((.agent_status // "unknown") == "unknown") | .pane_id'); do
+    idle_shell "$c" && { p=$c; break; }
+  done
   [ -n "$p" ] && { echo "$p"; return; }
   any=$(herdr pane list 2>/dev/null | jq -r --arg d "$1" '
         [.result.panes[]? | select(.cwd == $d or (.cwd | startswith($d + "/")))] | .[0].pane_id // empty')
